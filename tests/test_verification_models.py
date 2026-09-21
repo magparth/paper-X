@@ -121,7 +121,6 @@ def test_semantic_check_rejects_missing_or_blank_evidence():
             status="pass",
             confidence=0.95,
             reasoning_summary="The question is uniquely solvable.",
-            evidence=[],
             uniquely_solvable=True,
         )
 

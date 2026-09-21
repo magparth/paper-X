@@ -1,6 +1,7 @@
 ﻿import time
 from concurrent.futures import ThreadPoolExecutor
 
+from app.audit import AuditRecord, JsonAuditStore
 from app.decision.engine import VerificationFirewall
 from app.generation.gemini_generator import CombinedGenerationAgent
 from app.schemas.models import (
@@ -135,8 +136,10 @@ def run_solver_a(
     candidate,
     classification,
     syllabus_context,
+    agent=None,
 ):
-    return SolverAgent().verify(
+    agent = agent or SolverAgent()
+    return agent.verify(
         question=candidate,
         classification=classification,
         syllabus_context=syllabus_context,
@@ -147,18 +150,24 @@ def run_solver_b(
     candidate,
     classification,
     syllabus_context,
+    agent=None,
 ):
-    return SolverBAgent().verify(
+    agent = agent or SolverBAgent()
+    return agent.verify(
         question=candidate,
         classification=classification,
         syllabus_context=syllabus_context,
     )
 
 
-def run_one_question(item):
+def run_one_question(
+    item,
+    audit_store: JsonAuditStore | None = None,
+):
     number = item["number"]
     domain = item["domain"]
     syllabus_context = item["syllabus_context"]
+    audit_store = audit_store or JsonAuditStore()
 
     started = time.perf_counter()
 
@@ -192,6 +201,19 @@ def run_one_question(item):
 
     except Exception as exc:
         elapsed = time.perf_counter() - started
+        firewall = VerificationFirewall()
+        audit_record = AuditRecord(
+            syllabus_context=syllabus_context,
+            firewall_name=firewall.name,
+            firewall_version=firewall.version,
+            decision="abstain",
+            reasons=["Candidate generation failed."],
+            generation_error=(
+                f"{type(exc).__name__}: {exc}"
+            ),
+            runtime_seconds=elapsed,
+        )
+        audit_path = audit_store.write(audit_record)
 
         print()
         print(
@@ -202,6 +224,7 @@ def run_one_question(item):
         print(
             "\nDECISION: ABSTAIN"
         )
+        print(f"AUDIT RECORD: {audit_path}")
 
         return {
             "number": number,
@@ -264,8 +287,11 @@ def run_one_question(item):
 
     result_a = None
     result_b = None
+    verifier_errors = {}
 
     verification_started = time.perf_counter()
+    solver_a = SolverAgent()
+    solver_b = SolverBAgent()
 
     with ThreadPoolExecutor(
         max_workers=2
@@ -276,6 +302,7 @@ def run_one_question(item):
             candidate,
             classification,
             syllabus_context,
+            solver_a,
         )
 
         future_b = executor.submit(
@@ -283,12 +310,16 @@ def run_one_question(item):
             candidate,
             classification,
             syllabus_context,
+            solver_b,
         )
 
         try:
             result_a = future_a.result()
 
         except Exception as exc:
+            verifier_errors["solver_a"] = (
+                f"{type(exc).__name__}: {exc}"
+            )
             print()
             print(
                 f"SOLVER A FAILED: "
@@ -299,6 +330,9 @@ def run_one_question(item):
             result_b = future_b.result()
 
         except Exception as exc:
+            verifier_errors["solver_b"] = (
+                f"{type(exc).__name__}: {exc}"
+            )
             print()
             print(
                 f"SOLVER B FAILED: "
@@ -440,12 +474,33 @@ def run_one_question(item):
             )
 
     elapsed = time.perf_counter() - started
+    audit_record = AuditRecord(
+        candidate=candidate,
+        classification=classification,
+        syllabus_context=syllabus_context,
+        verifier_a=result_a,
+        verifier_b=result_b,
+        agent_models={
+            "generator": generator.model,
+            "solver_a": solver_a.model,
+            "solver_b": solver_b.model,
+        },
+        verifier_errors=verifier_errors,
+        firewall_name=firewall.name,
+        firewall_version=firewall.version,
+        decision=decision_result.decision,
+        reasons=decision_result.reasons,
+        critical_failures=decision_result.critical_failures,
+        runtime_seconds=elapsed,
+    )
+    audit_path = audit_store.write(audit_record)
 
     print()
     print(
         f"Total question runtime: "
         f"{elapsed:.1f}s"
     )
+    print(f"Audit record: {audit_path}")
 
     return {
         "number": number,
@@ -481,9 +536,10 @@ def main():
     print("Biology:   2")
 
     results = []
+    audit_store = JsonAuditStore()
 
     for item in QUESTIONS:
-        result = run_one_question(item)
+        result = run_one_question(item, audit_store)
         results.append(result)
 
     # ---------------------------------------------------------

@@ -113,6 +113,7 @@ class SemanticCheckResult(BaseModel):
         default_factory=list,
         min_length=1,
         max_length=3,
+        validate_default=True,
     )
 
     @model_validator(mode="after")

@@ -23,8 +23,10 @@ __pycache__/
 data/raw/*
 data/processed/*
 data/experiments/*
+data/audit/*
 
 # Keep directory structure
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 !data/experiments/.gitkeep
+!data/audit/.gitkeep

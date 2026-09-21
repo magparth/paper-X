@@ -251,6 +251,14 @@ decision-relevant reasoning.
 The evidence lists should contain only concrete evidence needed
 to support the verification result.
 
+EVIDENCE CONTRACT:
+
+- ambiguity.evidence must contain at least one nonblank, concrete
+  observation supporting the ambiguity decision.
+- syllabus.evidence must contain at least one nonblank, concrete
+  observation supporting the syllabus decision.
+- This applies whether the status is pass, fail, or inconclusive.
+
 For MCQs:
 - selected_answer must be only the option number from 1 to 4.
 - Do not include the option text or any explanation in
