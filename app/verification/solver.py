@@ -120,7 +120,8 @@ Use the following process:
 7. Check units and dimensions when applicable.
 8. Check signs, directions, limiting cases, and physical
    plausibility when applicable.
-9. For MCQs, evaluate EVERY option.
+9. For MCQs, evaluate all options internally, then return only the
+index of the independently verified correct option.
 10. Determine whether exactly one option is correct.
 
 IMPORTANT NUMERICAL RULE:
@@ -245,6 +246,31 @@ aligned = false
 
 List the mismatched concepts.
 
+OUTPUT LENGTH REQUIREMENT
+
+Perform the full verification described above, but keep the
+returned JSON concise.
+
+Do NOT provide a step-by-step solution.
+Do NOT reproduce calculations in detail.
+Do NOT write long explanations.
+
+The reasoning_summary fields should contain only the key
+decision-relevant reasoning.
+
+The evidence lists should contain only concrete evidence needed
+to support the verification result.
+
+For MCQs:
+- selected_answer must be only the option number from 1 to 4.
+- Do not include the option text or any explanation in
+  selected_answer.
+
+For numerical questions:
+- use selected_answer for the independently determined numerical
+  answer.
+
+The JSON must be complete and valid.
 ============================================================
 FINAL RESPONSE
 ============================================================

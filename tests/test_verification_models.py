@@ -104,3 +104,34 @@ def test_verification_agent_result():
     assert result.solver.selected_answer == "C"
     assert result.ambiguity.uniquely_solvable is True
     assert result.syllabus.aligned is True
+
+
+def test_solver_result_rejects_blank_answer_evidence():
+    with pytest.raises(ValidationError, match="selected_answer"):
+        SolverResult(
+            selected_answer="   ",
+            reasoning_summary="A calculation was completed.",
+            confidence=0.95,
+        )
+
+
+def test_semantic_check_rejects_missing_or_blank_evidence():
+    with pytest.raises(ValidationError):
+        AmbiguityCheckResult(
+            status="pass",
+            confidence=0.95,
+            reasoning_summary="The question is uniquely solvable.",
+            evidence=[],
+            uniquely_solvable=True,
+        )
+
+    with pytest.raises(ValidationError, match="evidence entries"):
+        SyllabusCheckResult(
+            status="pass",
+            confidence=0.95,
+            reasoning_summary="The question matches the syllabus.",
+            evidence=["  "],
+            aligned=True,
+        )
+import pytest
+from pydantic import ValidationError

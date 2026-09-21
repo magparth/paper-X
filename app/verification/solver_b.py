@@ -122,7 +122,8 @@ Follow this process:
 6. Check units and dimensions when applicable.
 7. Check signs, directions, boundary conditions, and physical
    plausibility when applicable.
-8. For MCQs, evaluate every option.
+8. For MCQs, evaluate all options internally, then return only the
+index of the independently verified correct option.
 9. Determine whether exactly one option is valid.
 
 IMPORTANT:
@@ -235,6 +236,32 @@ aligned = false
 
 List mismatched concepts.
 
+OUTPUT LENGTH REQUIREMENT
+
+Perform the full verification described above, but keep the
+returned JSON concise.
+
+Do NOT provide a step-by-step solution.
+Do NOT reproduce calculations in detail.
+Do NOT write long explanations.
+
+The reasoning_summary fields should contain only the key
+decision-relevant reasoning.
+
+The evidence lists should contain only concrete evidence needed
+to support the verification result.
+
+For MCQs:
+- selected_answer must be only the option number from 1 to 4.
+- Do not include the option text or any explanation in
+  selected_answer.
+
+For numerical questions:
+- use selected_answer for the independently determined numerical
+  answer.
+
+The JSON must be complete and valid.
+
 ============================================================
 FINAL RESPONSE
 ============================================================
@@ -247,8 +274,8 @@ The response must contain:
 - ambiguity
 - syllabus
 
-Complete the verification carefully before producing the final
-structured response.
+Return concise decision-relevant evidence only.
+Do not return a step-by-step solution.
 
 Keep final reasoning summaries concise.
 

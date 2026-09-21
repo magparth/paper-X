@@ -29,12 +29,14 @@ def make_result(
             status=ambiguity_status,
             confidence=0.95,
             reasoning_summary="Ambiguity check completed.",
+            evidence=["The wording was assessed for uniqueness."],
             uniquely_solvable=uniquely_solvable,
         ),
         syllabus=SyllabusCheckResult(
             status=syllabus_status,
             confidence=0.95,
             reasoning_summary="Syllabus check completed.",
+            evidence=["The required concept was compared with the syllabus."],
             aligned=aligned,
         ),
     )
@@ -155,12 +157,12 @@ def test_agent_b_syllabus_failure_rejects():
     assert result.decision == Decision.REJECT
 
 
-def test_unknown_ambiguity_status_abstains():
+def test_inconclusive_ambiguity_status_abstains():
     firewall = VerificationFirewall()
 
     result = firewall.decide(
         result_a=make_result(
-            ambiguity_status="unknown"
+            ambiguity_status="inconclusive"
         ),
         result_b=make_result(),
     )
@@ -168,25 +170,14 @@ def test_unknown_ambiguity_status_abstains():
     assert result.decision == Decision.ABSTAIN
 
 
-def test_unknown_syllabus_status_abstains():
+def test_inconclusive_syllabus_status_abstains():
     firewall = VerificationFirewall()
 
     result = firewall.decide(
         result_a=make_result(
-            syllabus_status="unknown"
+            syllabus_status="inconclusive"
         ),
         result_b=make_result(),
-    )
-
-    assert result.decision == Decision.ABSTAIN
-
-
-def test_empty_answer_abstains():
-    firewall = VerificationFirewall()
-
-    result = firewall.decide(
-        result_a=make_result(answer=""),
-        result_b=make_result(answer=""),
     )
 
     assert result.decision == Decision.ABSTAIN

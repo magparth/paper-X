@@ -13,6 +13,10 @@ load_dotenv()
 T = TypeVar("T", bound=BaseModel)
 
 
+class StructuredOutputTruncatedError(RuntimeError):
+    """Raised when Ollama stops before a structured response is complete."""
+
+
 class LocalLLMClient:
     """
     Local LLM client backed by Ollama.
@@ -27,6 +31,7 @@ class LocalLLMClient:
         model: str | None = None,
         host: str | None = None,
         max_retries: int = 1,
+        num_predict: int | None = None,
     ):
         self.model = model or os.getenv(
             "OLLAMA_MODEL",
@@ -39,6 +44,9 @@ class LocalLLMClient:
         )
 
         self.max_retries = max_retries
+        self.num_predict = num_predict or int(
+            os.getenv("OLLAMA_NUM_PREDICT", "1800")
+        )
 
         self.client = ollama.Client(
             host=self.host
@@ -65,6 +73,7 @@ class LocalLLMClient:
         )
 
         last_error = None
+        retry_instruction = ""
 
         for attempt in range(self.max_retries + 1):
             started = time.perf_counter()
@@ -75,7 +84,10 @@ class LocalLLMClient:
                     messages=[
                         {
                             "role": "user",
-                            "content": fast_prompt,
+                            "content": (
+                                fast_prompt
+                                + retry_instruction
+                            ),
                         }
                     ],
                     format=schema,
@@ -83,7 +95,7 @@ class LocalLLMClient:
                     keep_alive=-1,
                     options={
                         "temperature": 0.0,
-                        "num_predict": 1400,
+                        "num_predict": self.num_predict,
                         "num_ctx": 4096,
                     },
                 )
@@ -91,6 +103,18 @@ class LocalLLMClient:
                 elapsed = time.perf_counter() - started
 
                 content = response.message.content
+
+                done_reason = getattr(
+                    response,
+                    "done_reason",
+                    None,
+                )
+
+                if done_reason == "length":
+                    raise StructuredOutputTruncatedError(
+                        "Ollama stopped at the configured output limit "
+                        f"(num_predict={self.num_predict})."
+                    )
 
                 if not content:
                     raise RuntimeError(
@@ -117,11 +141,17 @@ class LocalLLMClient:
                     prompt_tokens is not None
                     or output_tokens is not None
                 ):
+                    stop_detail = (
+                        f" stop={done_reason}"
+                        if done_reason
+                        else ""
+                    )
                     print(
                         f"[LLM] {self.model} | "
                         f"{elapsed:.1f}s | "
                         f"input={prompt_tokens or '?'} "
                         f"output={output_tokens or '?'}"
+                        f"{stop_detail}"
                     )
                 else:
                     print(
@@ -133,6 +163,18 @@ class LocalLLMClient:
 
             except Exception as exc:
                 last_error = exc
+
+                if not isinstance(
+                    exc,
+                    StructuredOutputTruncatedError,
+                ):
+                    retry_instruction = (
+                        "\n\nThe previous response was rejected because "
+                        "it was structurally incomplete or contained blank "
+                        "required fields. Start over and return a complete "
+                        "JSON object. Keep all required summaries and "
+                        "evidence concise but nonblank."
+                    )
 
                 print(
                     f"[LLM] request failed "
