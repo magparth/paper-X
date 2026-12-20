@@ -1,6 +1,6 @@
 # Autonomous Exam Builder
 
-Builds a complete mathematics and physics exam with local AI models: it writes the
+Builds complete, calculation-based exams with local AI models: it writes the
 questions, verifies them, and issues a paper with a separate answer key.
 
 ## Setup
@@ -16,12 +16,26 @@ python -m venv .venv
 
 ## Build an exam
 
-Turns an exam configuration into a finished paper with no human step:
+Start Ollama (`ollama serve`) if it is not already running, then open the web app:
 
 ```powershell
-ollama serve                                   # if Ollama is not already running
+.\.venv\Scripts\python.exe -m app.web
+```
+
+Go to http://localhost:8000. For each subject, choose the level, paste the syllabus (one
+topic per line), and set how many easy, medium and hard questions you want. The page shows
+progress and links to the paper and answers. It is reachable only from your own computer.
+
+Or use the command line with a configuration file:
+
+```powershell
 .\.venv\Scripts\python.exe -m app.main configs/demo_exam.json
 ```
+
+Expect about 5 minutes per question on a 4 GB GPU. On macOS and Linux, use
+`.venv/bin/python` instead.
+
+## How it works
 
 No model ever supplies a final answer. Agents write *solution programs* (stated values
 plus formulas) and code executes them with physical units attached.
@@ -48,10 +62,20 @@ Output in `data/exams/<exam_id>/` (ignored by Git):
 - `attempts.jsonl`: the same with all raw evidence
 - `report.json` and `sha256.json`
 
-**Scope:** mathematics and physics questions whose answer is a computable number, as MCQ or
+**Scope:** mathematics, physics and (experimental) chemistry questions whose answer is a computable number, as MCQ or
 numerical entry. Purely conceptual questions are excluded because code cannot check them.
 
-**Limits:** agreement between independent solutions is strong evidence, not proof. Measure
+## Status: research prototype
+
+Have a subject expert review every paper. In early local runs, 12 accepted questions were
+checked by hand: all 12 keys were correct, but 2 questions had other flaws (one off topic,
+one ambiguous). That sample is far too small to state an accuracy. Known gaps:
+
+- Difficulty and student level are requested from the author model but not verified.
+- "Area under a curve" questions can be ambiguous when the curve crosses the axis.
+- Both solvers come from the same model family, so they can share mistakes.
+
+Agreement between independent solutions is strong evidence, not proof. Measure
 the error rate with `python -m experiments.fault_benchmark` whenever models or prompts
 change.
 
@@ -59,6 +83,7 @@ change.
 
 | File | Purpose |
 |---|---|
+| `app/web/` | Web app |
 | `app/main.py` | Command line |
 | `app/exam/pipeline.py` | Runs the agents, retries, resumes, issues the paper |
 | `app/exam/agents.py` | Prompts for the author, solvers, topic check and critic |
@@ -70,3 +95,7 @@ change.
 | `configs/demo_exam.json` | Example exam |
 
 Tests: `.\.venv\Scripts\python.exe -m pytest`
+
+## License
+
+[MIT](LICENSE)
