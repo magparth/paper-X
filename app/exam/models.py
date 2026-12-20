@@ -9,6 +9,7 @@ from app.exam.calc import Given, Step
 class Subject(str, Enum):
     MATHEMATICS = "mathematics"
     PHYSICS = "physics"
+    CHEMISTRY = "chemistry"
 
 
 class QuestionType(str, Enum):
@@ -47,12 +48,29 @@ class Section(BaseModel):
     name: str
     subject: Subject
     question_type: QuestionType
-    count: int = Field(gt=0)
+    level: str = Field(default="", max_length=60)
+    count: int = Field(default=0, ge=0)
     marks: float = Field(gt=0)
     negative_marks: float = Field(default=0, ge=0)
     difficulty: DifficultyLevel = DifficultyLevel.MEDIUM
+    # Questions per difficulty. When given, it replaces "count" and "difficulty".
+    difficulty_mix: dict[DifficultyLevel, int] | None = None
     topics: list[Topic] = Field(min_length=1)
     constants: list[Constant] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def needs_questions(self):
+        if self.difficulty_mix is not None:
+            self.count = sum(self.difficulty_mix.values())
+        if self.count < 1 or min((self.difficulty_mix or {"": 0}).values()) < 0:
+            raise ValueError("a section needs at least one question")
+        return self
+
+    def difficulties(self) -> list[DifficultyLevel]:
+        """The difficulty of each question, easiest first."""
+        if self.difficulty_mix is None:
+            return [self.difficulty] * self.count
+        return [d for d in DifficultyLevel for _ in range(self.difficulty_mix.get(d, 0))]
 
 
 class AgentModels(BaseModel):
@@ -84,6 +102,7 @@ class Slot(BaseModel):
     slot_id: str
     section: str
     subject: Subject
+    level: str = ""
     topic: Topic
     question_type: QuestionType
     difficulty: DifficultyLevel

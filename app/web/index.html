@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exam Builder</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f5; --panel: #ffffff; --ink: #17211d; --muted: #5a6963; --line: #d5ddd9;
+  --accent: #0b6b50; --on-accent: #ffffff; --bad: #a32020; --warn: #7d5200; --track: #e3e9e6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111715; --panel: #1a2320; --ink: #e6edea; --muted: #9dada6; --line: #33403b;
+    --accent: #5fcaa5; --on-accent: #0b1a15; --bad: #ff9a92; --warn: #e8b961; --track: #2b3833;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+header { padding: 20px 24px 4px; max-width: 1240px; margin: auto; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; padding: 16px 24px 48px; max-width: 1240px; margin: auto; align-items: start; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } header { padding: 16px 12px 0; } }
+.panel, .subject { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.subject { margin: 0 0 14px; }
+.subject legend { font-weight: 600; padding: 0 6px; }
+.row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin-bottom: 12px; }
+label { display: block; font-size: 13px; color: var(--muted); }
+input, select, textarea { width: 100%; margin-top: 3px; padding: 8px; font: inherit; font-size: 15px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+textarea { resize: vertical; min-height: 96px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .55; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.hint { font-size: 13px; color: var(--muted); margin: 4px 0 0; }
+.notice { padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); margin: 10px 0 0; }
+.error { color: var(--bad); }
+.exam { padding: 12px 0; border-top: 1px solid var(--line); }
+.exam:first-child { border-top: 0; padding-top: 0; }
+.exam h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+progress { width: 100%; height: 8px; margin: 8px 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--track); accent-color: var(--accent); }
+progress::-webkit-progress-bar { background: var(--track); }
+progress::-webkit-progress-value { background: var(--accent); }
+.links { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 6px; }
+a { color: var(--accent); }
+ol.slots { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; }
+ol.slots li { padding: 6px 0; border-top: 1px solid var(--line); }
+.done { color: var(--accent); font-weight: 600; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Exam Builder</h1>
+  <p class="hint">Questions are written and verified by AI models on this computer. Review every paper before using it.</p>
+  <p class="notice" id="system" role="status" hidden></p>
+</header>
+<main>
+  <form id="form">
+    <div class="panel" style="margin-bottom:14px">
+      <div class="row" style="margin:0">
+        <label>Exam title <input name="title" required maxlength="120" value="Practice Examination"></label>
+        <label>Time (minutes) <input name="duration" type="number" min="1" max="600" value="60" required></label>
+      </div>
+    </div>
+    <div id="subjects"></div>
+    <div class="actions">
+      <button type="button" id="add">Add subject</button>
+      <span id="total" class="hint" style="margin:0"></span>
+      <button class="primary" id="build">Build exam</button>
+    </div>
+    <p class="error" id="error" role="alert"></p>
+  </form>
+  <section class="panel" aria-label="Your exams">
+    <h2>Your exams</h2>
+    <div id="exams"><p class="hint">Loading…</p></div>
+  </section>
+</main>
+
+<template id="subject">
+  <fieldset class="subject">
+    <legend></legend>
+    <div class="row">
+      <label>Subject
+        <select name="subject">
+          <option value="physics">Physics</option>
+          <option value="mathematics">Mathematics</option>
+          <option value="chemistry">Chemistry (experimental)</option>
+        </select></label>
+      <label>Level
+        <select name="level">
+          <option>Class 9-10</option>
+          <option selected>Class 11-12</option>
+          <option>Undergraduate</option>
+        </select></label>
+      <label>Question type
+        <select name="question_type">
+          <option value="single_mcq">Multiple choice</option>
+          <option value="numerical">Numerical answer</option>
+        </select></label>
+    </div>
+    <label>Syllabus: one topic per line, with what it covers after a colon
+      <textarea name="syllabus" required></textarea></label>
+    <div class="row" style="margin-top:12px">
+      <label>Easy questions <input name="easy" type="number" min="0" max="100" value="1"></label>
+      <label>Medium questions <input name="medium" type="number" min="0" max="100" value="1"></label>
+      <label>Hard questions <input name="hard" type="number" min="0" max="100" value="0"></label>
+    </div>
+    <div class="row">
+      <label>Marks if correct <input name="marks" type="number" min="0.25" step="0.25" value="4" required></label>
+      <label>Marks lost if wrong <input name="negative_marks" type="number" min="0" step="0.25" value="1"></label>
+      <label>Constants allowed, one per line <textarea name="constants" style="min-height:40px" rows="1"></textarea></label>
+    </div>
+    <button type="button" class="remove">Remove subject</button>
+  </fieldset>
+</template>
+
+<script>
+"use strict";
+const $ = (selector, root = document) => root.querySelector(selector);
+const SAMPLES = {
+  physics: ["Kinematics: constant acceleration, free fall, projectile motion\nNewton's laws: net force, friction, inclined planes", "g = 10 m/s^2"],
+  mathematics: ["Probability: combinations, independent and conditional events\nSequences and series: arithmetic and geometric progressions", ""],
+  chemistry: ["Mole concept: moles, mass and molar mass\nSolutions: molarity and dilution", ""],
+};
+const MINUTES_PER_QUESTION = 5;
+
+function el(tag, text = "", className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
+// ---- form ----
+function addSubject(kind) {
+  const card = $("#subject").content.cloneNode(true).firstElementChild;
+  const select = $("[name=subject]", card);
+  const fill = () => {
+    $("legend", card).textContent = select.selectedOptions[0].text;
+    const samples = Object.values(SAMPLES);
+    ["syllabus", "constants"].forEach((name, i) => {
+      const field = $(`[name=${name}]`, card);
+      // Never overwrite something the user typed.
+      if (!field.value || samples.some((s) => s[i] === field.value)) field.value = SAMPLES[select.value][i];
+    });
+  };
+  select.value = kind;
+  select.addEventListener("change", fill);
+  $(".remove", card).addEventListener("click", () => { card.remove(); updateTotal(); });
+  fill();
+  $("#subjects").append(card);
+  updateTotal();
+}
+
+function readForm() {
+  const form = $("#form");
+  return {
+    title: form.title.value,
+    duration_minutes: Number(form.duration.value),
+    subjects: [...document.querySelectorAll(".subject")].map((card) =>
+      Object.fromEntries([...card.querySelectorAll("[name]")].map((f) => [f.name, f.value]))),
+  };
+}
+
+function updateTotal() {
+  let questions = 0, marks = 0;
+  for (const s of readForm().subjects) {
+    const count = Number(s.easy) + Number(s.medium) + Number(s.hard);
+    questions += count;
+    marks += count * Number(s.marks);
+  }
+  const minutes = questions * MINUTES_PER_QUESTION;
+  const time = minutes < 90 ? `${minutes} min` : `${(minutes / 60).toFixed(1)} h`;
+  $("#total").textContent = `${questions} questions, ${marks} marks. Roughly ${time} or more on a 4 GB GPU.`;
+  document.querySelectorAll(".remove").forEach((b, _, all) => { b.hidden = all.length < 2; });
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+async function act(path, body) {
+  $("#error").textContent = "";
+  try {
+    const result = await api(path, body);
+    if (result.exam_id) open.add(result.exam_id);
+  } catch (error) {
+    $("#error").textContent = error.message;
+  }
+  await refresh();
+}
+
+// ---- exams ----
+const open = new Set();
+const STATUS = { running: "Building", stopping: "Stopping after this question", issued: "Paper ready", incomplete: "Not finished" };
+const LINKS = { "paper.html": "Question paper", "CONFIDENTIAL_solutions.html": "Answers and solutions", "CONFIDENTIAL_results.html": "All attempts" };
+let last = "";
+
+function examView(exam, detail) {
+  const box = el("div", "", "exam");
+  box.append(el("h3", exam.title));
+  box.append(el("p", `${STATUS[exam.status]}: ${exam.accepted} of ${exam.required} questions verified in ${exam.attempts} attempts`, "hint"));
+  const bar = el("progress");
+  bar.max = exam.required;
+  bar.value = exam.accepted;
+  bar.setAttribute("aria-label", "Questions verified");
+  box.append(bar);
+  if (exam.error) box.append(el("p", exam.error, "error"));
+
+  const links = el("div", "", "links");
+  for (const [file, label] of Object.entries(LINKS)) {
+    if (!exam.files.includes(file)) continue;
+    const link = el("a", label);
+    link.href = `/files/${exam.exam_id}/${file}`;
+    link.target = "_blank";
+    links.append(link);
+  }
+  const button = (label, action) => {
+    const b = el("button", label);
+    b.type = "button";
+    b.addEventListener("click", action);
+    links.append(b);
+  };
+  button(detail ? "Hide questions" : "Show questions", () => {
+    if (!open.delete(exam.exam_id)) open.add(exam.exam_id);
+    refresh();
+  });
+  if (exam.status === "running") button("Stop", () => act("/api/stop", {}));
+  if (exam.status === "incomplete") button("Continue", () => act(`/api/exams/${exam.exam_id}/resume`, {}));
+  box.append(links);
+
+  if (detail) {
+    const list = el("ol", "", "slots");
+    for (const slot of detail.slots) {
+      const item = el("li", `${slot.number}. ${slot.topic} (${slot.subject}, ${slot.difficulty}) `);
+      if (slot.accepted) item.append(el("span", "Verified", "done"));
+      else item.append(el("span", slot.attempts ? `${slot.attempts} tried. Last problem: ${slot.last_reason}` : "Waiting", "hint"));
+      list.append(item);
+    }
+    box.append(list);
+  }
+  return box;
+}
+
+async function refresh() {
+  let state, details;
+  try {
+    state = await api("/api/state");
+    details = await Promise.all(state.exams.map((e) => open.has(e.exam_id) ? api(`/api/exams/${e.exam_id}`) : null));
+  } catch {
+    $("#system").hidden = false;
+    $("#system").textContent = "The exam builder is not running. Start it again with: python -m app.web";
+    last = "";
+    return;
+  }
+  const { ollama, missing_models: missing } = state.system;
+  $("#system").hidden = ollama && !missing.length;
+  $("#system").textContent = !ollama ? "Ollama is not running. Start it with: ollama serve"
+    : `Missing models. Run: ${missing.map((m) => `ollama pull ${m}`).join(" ; ")}`;
+  $("#build").disabled = Boolean(state.running);
+  $("#build").textContent = state.running ? "Building…" : "Build exam";
+
+  const snapshot = JSON.stringify([state.exams, details]);
+  if (snapshot === last) return;  // Keep keyboard focus when nothing changed.
+  last = snapshot;
+  $("#exams").replaceChildren(...(state.exams.length
+    ? state.exams.map((exam, i) => examView(exam, details[i]))
+    : [el("p", "No exams yet. Fill in the form and choose Build exam.", "hint")]));
+}
+
+$("#add").addEventListener("click", () => addSubject("mathematics"));
+$("#form").addEventListener("input", updateTotal);
+$("#form").addEventListener("submit", (event) => { event.preventDefault(); act("/api/exams", readForm()); });
+addSubject("physics");
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

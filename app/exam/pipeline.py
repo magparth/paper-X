@@ -43,14 +43,15 @@ def plan_slots(config: ExamConfig) -> list[Slot]:
     """Expand the blueprint into one slot per question, rotating through topics."""
     slots = []
     for section_number, section in enumerate(config.sections, start=1):
-        for i in range(section.count):
+        for i, difficulty in enumerate(section.difficulties()):
             slots.append(Slot(
                 slot_id=f"S{section_number}-Q{i + 1:03d}",
                 section=section.name,
                 subject=section.subject,
+                level=section.level,
                 topic=section.topics[i % len(section.topics)],
                 question_type=section.question_type,
-                difficulty=section.difficulty,
+                difficulty=difficulty,
                 marks=section.marks,
                 negative_marks=section.negative_marks,
                 constants=section.constants,
@@ -105,12 +106,14 @@ def verify_item(item: Item, slot: Slot, topics: list[Topic], models,
 
 class ExamBuilder:
     def __init__(self, config: ExamConfig, root: Path | str = "data/exams",
-                 make_client: ClientFactory = local_client, log: Callable = print):
+                 make_client: ClientFactory = local_client, log: Callable = print,
+                 should_stop: Callable[[], bool] = lambda: False):
         self.config = config
         self.root = Path(root)
         self.folder = self.root / config.exam_id
         self.make_client = make_client
         self.log = log
+        self.should_stop = should_stop
         self.slots = plan_slots(config)
         self.topics = list({t.name: t for s in config.sections for t in s.topics}.values())
         self.attempts: list[Attempt] = []
@@ -131,10 +134,10 @@ class ExamBuilder:
             if earlier.model_dump(exclude=ignore) != self.config.model_dump(exclude=ignore):
                 raise ValueError(f"'{self.config.exam_id}' already exists with a different "
                                  "configuration. Choose a new exam_id.")
-        self.attempts = self._read_attempts(self.folder)
+        self.attempts = self.read_attempts(self.folder)
 
     @staticmethod
-    def _read_attempts(folder: Path) -> list[Attempt]:
+    def read_attempts(folder: Path) -> list[Attempt]:
         path = folder / "attempts.jsonl"
         if not path.exists():
             return []
@@ -150,7 +153,7 @@ class ExamBuilder:
     def _earlier_exam_stems(self) -> list[str]:
         return [a.item.stem for path in self.root.glob("*/attempts.jsonl")
                 if path.parent != self.folder
-                for a in self._read_attempts(path.parent)
+                for a in self.read_attempts(path.parent)
                 if a.verdict.decision == Decision.ACCEPT]
 
     # ---- building ------------------------------------------------------------
@@ -163,7 +166,7 @@ class ExamBuilder:
         self._open()
         self.old_stems = self._earlier_exam_stems()
         for slot in self.slots:
-            if slot.slot_id not in self.accepted():
+            if slot.slot_id not in self.accepted() and not self.should_stop():
                 self._fill(slot)
 
         accepted = self.accepted()
@@ -179,6 +182,8 @@ class ExamBuilder:
         feedback = ""
         done = sum(a.slot_id == slot.slot_id for a in self.attempts)
         for number in range(done + 1, done + 1 + self.config.max_attempts_per_question):
+            if self.should_stop():
+                return
             attempt = self._attempt(slot, number, feedback)
             self._record(attempt)
             verdict = attempt.verdict

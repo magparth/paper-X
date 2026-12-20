@@ -46,6 +46,8 @@ SUBJECT_RULES = {
     "physics": "State the value of every physical constant you use, for example g = 10 m/s^2.",
     "mathematics": "Write a pure mathematics question, not a physics problem. Give exact "
                    "functions or numbers. Units are normally \"\".",
+    "chemistry": "Write a calculation question. State every molar mass and physical constant "
+                 "you use. Units look like mol, g, g/mol, L, mol/L.",
 }
 
 
@@ -69,6 +71,7 @@ class AuthorAgent:
 
     def write(self, slot: Slot, avoid: list[str], feedback: str = "") -> AuthorDraft:
         used = "\n".join(f"- {stem[:160]}" for stem in avoid[-5:]) or "- none yet"
+        level = f"STUDENT LEVEL: {slot.level}\n" if slot.level else ""
         retry = f"YOUR PREVIOUS ATTEMPT WAS REJECTED: {feedback}" if feedback else ""
         constants = "".join(f"\n- You may use {c.name} = {c.value:g} {c.unit}. Use only the name "
                             f"{c.name}; do not define it and do not mention it in the question."
@@ -77,7 +80,7 @@ class AuthorAgent:
             prompt=f"""You write original questions for a national competitive exam.
 Write ONE {slot.difficulty.value} {slot.subject.value} question with a single numerical answer.
 
-TOPIC: {slot.topic.name}
+{level}TOPIC: {slot.topic.name}
 ALLOWED SCOPE: {slot.topic.scope}
 The question must test exactly this topic.
 
