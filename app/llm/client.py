@@ -1,4 +1,3 @@
-﻿import json
 import os
 import time
 from typing import Type, TypeVar
@@ -32,6 +31,9 @@ class LocalLLMClient:
         host: str | None = None,
         max_retries: int = 1,
         num_predict: int | None = None,
+        temperature: float = 0.0,
+        seed: int | None = None,
+        num_ctx: int = 4096,
     ):
         self.model = model or os.getenv(
             "OLLAMA_MODEL",
@@ -44,6 +46,9 @@ class LocalLLMClient:
         )
 
         self.max_retries = max_retries
+        self.temperature = temperature
+        self.seed = seed
+        self.num_ctx = num_ctx
         self.num_predict = num_predict or int(
             os.getenv("OLLAMA_NUM_PREDICT", "1800")
         )
@@ -74,6 +79,7 @@ class LocalLLMClient:
 
         last_error = None
         retry_instruction = ""
+        num_predict = self.num_predict
 
         for attempt in range(self.max_retries + 1):
             started = time.perf_counter()
@@ -94,9 +100,14 @@ class LocalLLMClient:
                     think=False,
                     keep_alive=-1,
                     options={
-                        "temperature": 0.0,
-                        "num_predict": self.num_predict,
-                        "num_ctx": 4096,
+                        "temperature": self.temperature,
+                        "num_predict": num_predict,
+                        "num_ctx": self.num_ctx,
+                        **(
+                            {"seed": self.seed}
+                            if self.seed is not None
+                            else {}
+                        ),
                     },
                 )
 
@@ -113,7 +124,7 @@ class LocalLLMClient:
                 if done_reason == "length":
                     raise StructuredOutputTruncatedError(
                         "Ollama stopped at the configured output limit "
-                        f"(num_predict={self.num_predict})."
+                        f"(num_predict={num_predict})."
                     )
 
                 if not content:
@@ -164,10 +175,13 @@ class LocalLLMClient:
             except Exception as exc:
                 last_error = exc
 
-                if not isinstance(
+                if isinstance(
                     exc,
                     StructuredOutputTruncatedError,
                 ):
+                    # Repeating the same request would truncate again.
+                    num_predict = num_predict * 3 // 2
+                else:
                     retry_instruction = (
                         "\n\nThe previous response was rejected because "
                         "it was structurally incomplete or contained blank "
@@ -198,109 +212,3 @@ class LocalLLMClient:
         raise RuntimeError(
             "Local Ollama request failed after retries."
         ) from last_error
-
-
-class GeminiClient:
-    """
-    Gemini client retained for future comparison experiments.
-
-    This is NOT the default development provider.
-    """
-
-    def __init__(
-        self,
-        model: str | None = None,
-        max_retries: int = 3,
-    ):
-        from google import genai
-
-        api_key = os.getenv("GEMINI_API_KEY")
-
-        if not api_key:
-            raise RuntimeError(
-                "GEMINI_API_KEY is not configured."
-            )
-
-        self.model = model or os.getenv(
-            "GEMINI_MODEL",
-            "gemini-3.6-flash",
-        )
-
-        self.max_retries = max_retries
-        self.client = genai.Client(
-            api_key=api_key
-        )
-
-    def generate_structured(
-        self,
-        prompt: str,
-        response_model: Type[T],
-    ) -> T:
-        last_error = None
-
-        for attempt in range(self.max_retries + 1):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config={
-                        "response_mime_type": "application/json",
-                        "response_schema": (
-                            response_model.model_json_schema()
-                        ),
-                    },
-                )
-
-                if not response.text:
-                    raise RuntimeError(
-                        "Gemini returned an empty response."
-                    )
-
-                data = json.loads(response.text)
-
-                return response_model.model_validate(data)
-
-            except Exception as exc:
-                last_error = exc
-
-                if attempt >= self.max_retries:
-                    break
-
-                wait_seconds = 2 ** attempt
-
-                print(
-                    f"Gemini request failed "
-                    f"(attempt {attempt + 1}/"
-                    f"{self.max_retries + 1}). "
-                    f"Retrying in {wait_seconds}s..."
-                )
-
-                time.sleep(wait_seconds)
-
-        raise RuntimeError(
-            "Gemini request failed after retries."
-        ) from last_error
-
-
-def get_llm_client():
-    """
-    Return the configured LLM provider.
-
-    LLM_PROVIDER=ollama -> local Qwen3
-    LLM_PROVIDER=gemini -> Gemini
-    """
-
-    provider = os.getenv(
-        "LLM_PROVIDER",
-        "ollama",
-    ).lower()
-
-    if provider == "ollama":
-        return LocalLLMClient()
-
-    if provider == "gemini":
-        return GeminiClient()
-
-    raise ValueError(
-        f"Unsupported LLM_PROVIDER: {provider}"
-    )
