@@ -42,7 +42,7 @@ class LocalLLMClient:
 
         self.host = host or os.getenv(
             "OLLAMA_HOST",
-            "http://localhost:11434",
+            "http://127.0.0.1:11434",
         )
 
         self.max_retries = max_retries
