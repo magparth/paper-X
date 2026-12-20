@@ -1,0 +1,407 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from app.exam.calc import CalcError, Given, Quantity, Step, evaluate, run_program, same_value
+from app.exam.checks import (
+    apply_constants,
+    author_defects,
+    build_item,
+    decide,
+    is_duplicate,
+    judge_solver,
+    show,
+    stem_numbers,
+    ungrounded,
+)
+from app.exam.models import (
+    AgentModels,
+    AuthorDraft,
+    CriticReport,
+    Decision,
+    ExamConfig,
+    Slot,
+    SolverDraft,
+    Constant,
+    TopicReport,
+)
+from app.exam.pipeline import ExamBuilder
+
+STEM = "A car starts from rest and accelerates at 3 m/s^2 for 8 s. How far does it travel?"
+
+
+def draft(stem=STEM, formula="a*t**2/2", unit="m", **extra):
+    return AuthorDraft(
+        idea="x", stem=stem, answer_unit=unit,
+        givens=[Given(name="a", value=3, unit="m/s^2"), Given(name="t", value=8, unit="s")],
+        steps=[Step(name="s", expression=formula)], **extra)
+
+
+def solver(formula="a*t**2/2", a=3, **extra):
+    fields = dict(
+        reasoning="r", solvable=True, issue="",
+        givens=[Given(name="a", value=a, unit="m/s^2"), Given(name="t", value=8, unit="s")],
+        steps=[Step(name="s", expression=formula)])
+    return SolverDraft(**{**fields, **extra})
+
+
+def critic(**extra):
+    fields = dict(analysis="a", enough_information=True, one_interpretation=True,
+                  consistent_and_realistic=True, within_topic=True, issue="")
+    return CriticReport(**{**fields, **extra})
+
+
+def slot(kind="single_mcq"):
+    return Slot(slot_id="S1-Q001", section="A", subject="physics",
+                topic={"name": "Kinematics", "scope": "motion"}, question_type=kind,
+                difficulty="easy", marks=4, negative_marks=1)
+
+
+# ---- calculation -------------------------------------------------------------
+
+@pytest.mark.parametrize("expression, expected", [
+    ("2 + 3*4", 14), ("2^3", 8), ("y = 6/4", 1.5), ("comb(5, 2)", 10),
+    ("integral(3*x**2 + 2*x, x, 1, 3)", 34), ("derivative(x**3, x, 2)", 12),
+    ("root(x**2 - 5*x + 6, x, 2.5, 10)", 3), ("total(k**2, k, 1, 4)", 30),
+    ("round(2/3, 2)", 2/3), ("ln(e)", 1), ("sqrt(16)", 4),
+])
+def test_expressions(expression, expected):
+    assert evaluate(expression, {}).magnitude == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("expression", [
+    "__import__('os').system('echo x')", "(1).__class__", "[1 for x in y]", "open('f')",
+    "1/0", "(-4)**0.5", "factorial(10**9)", "9**9**9**9", "unknown + 1", "",
+    "root(x**2 - 5*x + 6, x, 0, 10)",
+])
+def test_unsafe_or_invalid_expressions_are_refused(expression):
+    with pytest.raises(CalcError):
+        evaluate(expression, {})
+
+
+def test_units_are_tracked_and_mismatches_refused():
+    names = run_program([Given(name="v", value=72, unit="km/hour"),
+                         Given(name="t", value=10, unit="s")],
+                        [Step(name="d", expression="v*t")])
+    assert same_value(names["d"], Quantity(200, "m"))
+    with pytest.raises(CalcError):
+        evaluate("v + t", names)
+
+
+def test_zero_fits_any_unit_and_cancellation_is_exact():
+    names = {"v": Quantity(20, "m/s"), "zero": Quantity(0.0), "g": Quantity(10, "m/s^2"),
+             "q": Quantity(30, "degree")}
+    assert evaluate("zero**2 - v**2", names).magnitude == -400
+    assert evaluate("g/2 - g*sin(q)", names).magnitude == 0
+    with pytest.raises(CalcError):
+        evaluate("v + 1", names)
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("sin(q)", 0.5), ("sin(q*pi/180)", 0.5), ("sin(pi/180*q)", 0.5), ("sin(q*(pi/180))", 0.5),
+    ("sin(2*(q*pi/180))", 3**0.5 / 2), ("sin(asin(0.5)*180/pi)", 0.5), ("sin(pi/6)", 0.5),
+])
+def test_manual_angle_conversion_is_not_applied_twice(expression, expected):
+    value = evaluate(expression, {"q": Quantity(30, "degree")})
+    assert value.magnitude == pytest.approx(expected)
+
+
+def test_degrees_are_converted_for_trigonometry():
+    assert evaluate("sin(x)", {"x": Quantity(30, "degree")}).magnitude == pytest.approx(0.5)
+
+
+# ---- question construction and code checks -----------------------------------
+
+def test_key_options_and_solution_are_computed():
+    item = build_item(draft(wrong_approaches=[
+        {"mistake": "forgot half", "expression": "a*t**2"},
+        {"mistake": "units are wrong", "expression": "a*t"}]), slot())
+    assert item.answer == "96 m"
+    assert item.options[item.correct_option - 1] == "96 m"
+    assert "192 m" in item.options and len(set(item.options)) == 4
+    assert item.solution[-1] == "s = a*t**2/2 = 96 m"
+
+
+def test_answer_in_wrong_dimension_is_refused():
+    with pytest.raises(CalcError, match="units"):
+        build_item(draft(formula="a*t"), slot())
+
+
+def test_probability_options_stay_below_one():
+    d = AuthorDraft(idea="x", stem="A fair choice among 4 cards, 3 of them red. P(red)?",
+                    answer_unit="", givens=[Given(name="n", value=4), Given(name="r", value=3)],
+                    steps=[Step(name="p", expression="r/n")],
+                    wrong_approaches=[{"mistake": "inverted", "expression": "n/r"}])
+    assert all(0 < float(o) < 1 for o in build_item(d, slot()).options)
+
+
+def test_numbers_in_text():
+    assert {3.0, 8.0} <= stem_numbers(STEM)
+    assert 3e8 in stem_numbers("light at 3 × 10^8 m/s")
+    assert 3e8 in stem_numbers("light at 3 × 10⁸ m/s")
+    assert 2.0 in stem_numbers("Two dice")
+    assert 1200.0 in stem_numbers("a mass of 1,200 kg")
+
+
+def test_unstated_data_is_detected():
+    assert ungrounded("It falls 20 m.", [Given(name="g", value=9.8, unit="m/s^2")], [])
+    assert ungrounded("It falls 20 m.", [], [Step(name="t", expression="(2*20/9.8)**0.5")])
+    assert author_defects(draft()) == []
+
+
+def test_figures_and_embedded_options_are_detected():
+    assert author_defects(draft(stem=STEM + " Use the figure shown."))
+    assert author_defects(draft(stem=STEM + " (A) 1 m (B) 2 m (C) 3 m"))
+
+
+def test_rounding():
+    assert [show(v) for v in (96.0, 1 / 3, 1234.5, 9.999, 3e8, -2.5)] == [
+        "96", "0.333", "1230", "10.0", "3.00 × 10^8", "-2.50"]
+
+
+def test_duplicates_ignore_numbers():
+    assert is_duplicate(STEM.replace("8", "5"), [STEM])
+    assert not is_duplicate("Find the sum of the first ten terms of a series.", [STEM])
+
+
+# ---- decision policy -----------------------------------------------------------
+
+def evidence(a=None, b=None):
+    item = build_item(draft(), slot())
+    return [judge_solver("solver_b", "small", b or solver(), item),
+            judge_solver("solver_a", "large", a or solver(), item)]
+
+
+def test_unanimous_evidence_is_accepted():
+    assert decide([], evidence(), "T", "T", critic()).decision == Decision.ACCEPT
+
+
+@pytest.mark.parametrize("verdict, expected", [
+    (lambda: decide(["defect"], evidence(), "T", "T", critic()), Decision.REJECT),
+    (lambda: decide([], evidence(a=solver("a*t**2")), "T", "T", critic()), Decision.REJECT),
+    (lambda: decide([], evidence(a=solver("a*t")), "T", "T", critic()), Decision.REJECT),
+    (lambda: decide([], evidence(b=solver(solvable=False)), "T", "T", critic()), Decision.REJECT),
+    (lambda: decide([], evidence(), "T", "T", critic(one_interpretation=False)), Decision.REJECT),
+    (lambda: decide([], evidence(a=solver(a=4)), "T", "T", critic()), Decision.ABSTAIN),
+    (lambda: decide([], evidence(a=solver(steps=[])), "T", "T", critic()), Decision.ABSTAIN),
+    (lambda: decide([], evidence(), "T", "T", None), Decision.ABSTAIN),
+    (lambda: decide([], evidence()[:1], "T", "T", critic()), Decision.ABSTAIN),
+    (lambda: decide([], [], "T", None, None), Decision.ABSTAIN),
+    (lambda: decide([], evidence(), "T", "other", critic()), Decision.REJECT),
+    (lambda: decide([], evidence(), "T", None, critic()), Decision.ABSTAIN),
+    # A definite defect is not hidden by another agent's missing evidence.
+    (lambda: decide([], evidence(a=solver("a*t**2"), b=solver(steps=[])), "T", "T", None),
+     Decision.REJECT),
+])
+def test_anything_less_is_not_accepted(verdict, expected):
+    assert verdict().decision == expected
+
+
+def test_solvers_must_be_different_models():
+    with pytest.raises(ValidationError):
+        AgentModels(solver_a="same", solver_b="same")
+
+
+# ---- whole pipeline with scripted models -----------------------------------------
+
+QUESTIONS = [
+    STEM,
+    "A runner leaves home from rest and speeds up at 3 m/s^2 during 8 s. Find the distance.",
+]
+
+
+class Script:
+    """Stands in for every model and records what each agent was shown."""
+
+    def __init__(self, solver_reply=None, topic_choice=1):
+        self.topic_choice = topic_choice
+        self.prompts, self.written = [], 0
+        self.solver_reply = solver_reply or solver()
+
+    def __call__(self, model, temperature, seed):
+        return self
+
+    def generate_structured(self, prompt, response_model):
+        self.prompts.append((response_model, prompt))
+        if response_model is AuthorDraft:
+            self.written += "could not be executed" not in prompt
+            return draft(stem=QUESTIONS[(self.written - 1) % 2], wrong_approaches=[
+                {"mistake": "SECRET-MISTAKE", "expression": "a*t**2"}])
+        if response_model is TopicReport:
+            return TopicReport(reasoning="r", choice=self.topic_choice)
+        return self.solver_reply if response_model is SolverDraft else critic()
+
+
+def config(**extra):
+    fields = dict(
+        exam_id="t1", title="Test", duration_minutes=10, max_attempts_per_question=2,
+        sections=[dict(name="A", subject="physics", question_type="single_mcq", count=2,
+                       marks=4, topics=[dict(name="Kinematics", scope="motion")])])
+    return ExamConfig(**{**fields, **extra})
+
+
+def build(tmp_path, script, **extra):
+    return ExamBuilder(config(**extra), root=tmp_path, make_client=script, log=lambda *_: None)
+
+
+def test_exam_is_issued_with_separate_key(tmp_path):
+    builder = build(tmp_path, Script())
+    assert builder.run()
+    paper = (builder.folder / "paper.html").read_text(encoding="utf-8")
+    key = json.loads((builder.folder / "CONFIDENTIAL_key.json").read_text(encoding="utf-8"))
+    assert len(key) == 2 and key[0]["answer"] == "96 m"
+    assert "qwen" not in paper and "a*t" not in paper and "Maximum marks: 8" in paper
+
+
+def test_solvers_never_see_key_or_options(tmp_path):
+    script = Script()
+    build(tmp_path, script).run()
+    seen = [p for kind, p in script.prompts if kind is not AuthorDraft]
+    assert seen and not any("96" in p or "192" in p or "SECRET" in p for p in seen)
+
+
+def test_no_paper_when_questions_cannot_be_verified(tmp_path):
+    builder = build(tmp_path, Script(solver("a*t**2")))
+    assert not builder.run()
+    assert not (builder.folder / "paper.html").exists()
+    report = json.loads((builder.folder / "report.json").read_text())
+    assert report["status"] == "incomplete" and report["attempts"] == 4
+
+
+def test_rerun_resumes_without_regenerating(tmp_path):
+    build(tmp_path, Script()).run()
+    again = Script()
+    assert build(tmp_path, again).run()
+    assert again.prompts == []
+
+
+def test_changed_config_cannot_reuse_exam_id(tmp_path):
+    build(tmp_path, Script()).run()
+    with pytest.raises(ValueError, match="different"):
+        build(tmp_path, Script(), title="Other").run()
+
+
+def test_tampered_record_blocks_issue(tmp_path):
+    builder = build(tmp_path, Script())
+    builder.run()
+    path = builder.folder / "attempts.jsonl"
+    path.write_text(path.read_text(encoding="utf-8").replace('"correct_option":', '"correct_option":1'),
+                    encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Final audit"):
+        build(tmp_path, Script()).run()
+
+
+def test_questions_from_earlier_exams_are_not_reused(tmp_path):
+    build(tmp_path, Script()).run()
+    assert not build(tmp_path, Script(), exam_id="t2").run()
+
+
+def test_server_outage_stops_instead_of_burning_attempts(tmp_path):
+    class Offline(Script):
+        def generate_structured(self, prompt, response_model):
+            raise RuntimeError("failed") from ConnectionError("refused")
+
+    builder = build(tmp_path, Offline())
+    with pytest.raises(ConnectionError):
+        builder.run()
+    assert builder.attempts == []
+
+
+def test_off_topic_questions_are_not_accepted(tmp_path):
+    builder = build(tmp_path, Script(topic_choice=0))
+    assert not builder.run()
+    assert "Wrong topic" in builder.attempts[0].verdict.failures[0]
+
+
+def test_results_page_lists_rejected_attempts(tmp_path):
+    builder = build(tmp_path, Script(solver("a*t**2")))
+    builder.run()
+    page = (builder.folder / "CONFIDENTIAL_results.html").read_text(encoding="utf-8")
+    assert page.count("REJECT") == 4 and "not filled" in page
+
+
+G = Constant(name="g", value=10, unit="m/s^2")
+
+
+@pytest.mark.parametrize("givens, steps", [
+    ([], ["sqrt(2*h/g)"]),
+    ([], ["g = 9.8", "sqrt(2*h/g)"]),
+    ([Given(name="g", value=9.8, unit="m/s^2")], ["sqrt(2*h/g)"]),
+])
+def test_unstated_constant_is_added_to_the_question(givens, steps):
+    names = ["g", "t"] if len(steps) == 2 else ["t"]
+    d = AuthorDraft(idea="x", stem="A ball is dropped from rest at 20 m. Find the time to land.",
+                    answer_unit="s", givens=[Given(name="h", value=20, unit="m"), *givens],
+                    steps=[Step(name=n, expression=e) for n, e in zip(names, steps)])
+    fixed = apply_constants(d, [G])
+    assert "Take g = 10 m/s^2" in fixed.stem
+    assert author_defects(fixed) == [] and build_item(fixed, slot()).answer == "2 s"
+
+
+def test_constant_is_left_alone_when_unused_or_already_stated():
+    assert apply_constants(draft(), [G]) == draft()
+    stated = AuthorDraft(
+        idea="x", stem="A ball falls 20 m from rest with g = 9.8 m/s^2. Find the time.",
+        answer_unit="s", steps=[Step(name="t", expression="sqrt(2*h/g)")],
+        givens=[Given(name="h", value=20, unit="m"), Given(name="g", value=9.8, unit="m/s^2")])
+    assert apply_constants(stated, [G]) == stated
+
+
+def test_angle_answer_needs_a_unit():
+    d = AuthorDraft(idea="x", stem="A disk turns at 3 rad/s for 4 s. Find the angle.",
+                    answer_unit="", steps=[Step(name="q", expression="w*t")],
+                    givens=[Given(name="w", value=3, unit="rad/s"), Given(name="t", value=4, unit="s")])
+    with pytest.raises(CalcError, match="angle"):
+        build_item(d, slot())
+
+
+class BrokenOnce(Script):
+    """The author and solvers first write a program that cannot run, then repair it."""
+
+    def generate_structured(self, prompt, response_model):
+        reply = super().generate_structured(prompt, response_model)
+        if "could not be executed" in prompt or response_model not in (AuthorDraft, SolverDraft):
+            return reply
+        return reply.model_copy(update={"steps": [Step(name="s", expression="a*unknown")]})
+
+
+def test_agents_can_repair_a_program_without_learning_the_key(tmp_path):
+    script = BrokenOnce()
+    builder = build(tmp_path, script)
+    assert builder.run()
+    repairs = [p for kind, p in script.prompts
+               if kind is SolverDraft and "could not be executed" in p]
+    assert repairs and all("unknown name" in p and "96" not in p for p in repairs)
+
+
+def test_disagreement_is_never_sent_back_for_repair(tmp_path):
+    script = Script(solver("a*t**2"))
+    build(tmp_path, script).run()
+    assert not any("could not be executed" in p for _, p in script.prompts)
+
+
+def test_function_can_be_defined_before_it_is_integrated():
+    d = AuthorDraft(
+        idea="x", stem="Find the area under f(x) = 3x^2 - 2x + 1 from x = 0 to x = 3.",
+        answer_unit="", givens=[Given(name=n, value=v) for n, v in
+                                zip(("a", "b", "c", "lo", "hi"), (3, -2, 1, 0, 3))],
+        steps=[Step(name="f", expression="a*x**2 + b*x + c"),
+               Step(name="area", expression="integral(f, x, lo, hi)")])
+    item = build_item(d, slot("numerical"))
+    assert item.answer == "21" and "f = a*x**2 + b*x + c" in item.solution
+
+
+@pytest.mark.parametrize("steps", [
+    [("y", "2*t"), ("ans", "y + 1")],  # t never gets a value
+    [("y", "y + 1"), ("ans", "y")],    # defined in terms of itself
+    [("ans", "2*t")],
+])
+def test_undefined_symbols_are_still_refused(steps):
+    with pytest.raises(CalcError):
+        run_program([], [Step(name=n, expression=e) for n, e in steps])
+
+
+def test_latex_is_rejected():
+    assert author_defects(draft(stem=STEM + " Use $a$."))
+    assert author_defects(draft(stem=STEM + " Use \\frac{1}{2}."))

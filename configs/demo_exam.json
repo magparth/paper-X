@@ -1,0 +1,71 @@
+{
+  "exam_id": "demo-003",
+  "title": "National Aptitude Examination (Demo)",
+  "duration_minutes": 30,
+  "instructions": [
+    "All questions are compulsory.",
+    "Use only the constants stated in each question."
+  ],
+  "models": {
+    "author": "qwen3:4b",
+    "solver_a": "qwen3:8b",
+    "solver_b": "qwen3:4b",
+    "critic": "qwen3:8b"
+  },
+  "max_attempts_per_question": 8,
+  "sections": [
+    {
+      "name": "Section A: Physics",
+      "subject": "physics",
+      "question_type": "single_mcq",
+      "count": 3,
+      "marks": 4,
+      "negative_marks": 1,
+      "difficulty": "medium",
+      "topics": [
+        {
+          "name": "Kinematics",
+          "scope": "Straight-line motion with constant acceleration, free fall, projectile motion"
+        },
+        {
+          "name": "Newton's laws",
+          "scope": "Net force, friction, inclined planes, connected bodies"
+        },
+        {
+          "name": "Current electricity",
+          "scope": "Ohm's law, series and parallel resistors, electrical power and energy"
+        }
+      ],
+      "constants": [
+        {
+          "name": "g",
+          "value": 10,
+          "unit": "m/s^2"
+        }
+      ]
+    },
+    {
+      "name": "Section B: Mathematics",
+      "subject": "mathematics",
+      "question_type": "numerical",
+      "count": 3,
+      "marks": 4,
+      "negative_marks": 0,
+      "difficulty": "medium",
+      "topics": [
+        {
+          "name": "Probability",
+          "scope": "Classical probability, combinations, independent and conditional events"
+        },
+        {
+          "name": "Definite integrals",
+          "scope": "Definite integrals of polynomials and areas under curves"
+        },
+        {
+          "name": "Sequences and series",
+          "scope": "Arithmetic and geometric progressions, nth term and sum of n terms"
+        }
+      ]
+    }
+  ]
+}

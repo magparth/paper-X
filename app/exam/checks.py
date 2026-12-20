@@ -1,0 +1,278 @@
+"""Code-only checks, item construction, and the publication gate."""
+
+import math
+import re
+
+from app.exam.calc import (
+    CalcError,
+    Formula,
+    Given,
+    Step,
+    evaluate,
+    literals,
+    parse_unit,
+    run_program,
+    same_value,
+    used_names,
+)
+from app.exam.models import (
+    AuthorDraft,
+    Constant,
+    CriticReport,
+    Decision,
+    Item,
+    QuestionType,
+    Slot,
+    SolverDraft,
+    SolverEvidence,
+    Verdict,
+)
+
+POLICY_VERSION = "v5-self-repair"
+
+# ---- is every number the program uses actually stated? ---------------------
+
+_WORDS = {word: float(i) for i, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split())}
+_WORDS |= {"twice": 2.0, "double": 2.0, "doubled": 2.0, "thrice": 3.0, "triple": 3.0,
+           "half": 0.5, "third": 3.0, "quarter": 0.25, "pair": 2.0, "dozen": 12.0}
+_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
+_NUMBER = re.compile(
+    r"(?<![\d.])(\d[\d,]*\.?\d*|\.\d+)"
+    r"(?:[eE]([+-]?\d+)|\s*(?:×|x|\*|\\times)\s*10\s*\^?\s*\{?([+\-−]?\d+)\}?)?")
+
+
+def stem_numbers(stem: str) -> set[float]:
+    text = stem.translate(_SUPERSCRIPT)
+    found = {value for word, value in _WORDS.items()
+             if re.search(rf"\b{word}\b", text, re.I)}
+    for digits, exponent_e, exponent_ten in _NUMBER.findall(text):
+        base = float(digits.replace(",", ""))
+        found.add(base)
+        exponent = int((exponent_e or exponent_ten or "0").replace("−", "-"))
+        if exponent and abs(exponent) < 100:
+            found.add(base * 10.0**exponent)
+    return found
+
+
+def ungrounded(stem: str, givens: list[Given], steps: list[Step]) -> list[str]:
+    """Data a program relies on that the question never states (e.g. assuming g)."""
+    stated = stem_numbers(stem)
+
+    def is_stated(value: float) -> bool:
+        return value == 0 or any(math.isclose(abs(value), s, rel_tol=1e-6) for s in stated)
+
+    problems = [f"{g.name} = {g.value:g} {g.unit}".strip() for g in givens
+                if not is_stated(g.value)]
+    for step in steps:
+        for value in literals(step.expression):
+            # Whole numbers and halves are formula coefficients; 9.8 is data.
+            if value * 2 != int(value * 2) and not is_stated(value):
+                problems.append(f"constant {value:g} in '{step.expression}'")
+    return problems
+
+
+def apply_constants(draft: AuthorDraft, constants: list[Constant]) -> AuthorDraft:
+    """Print an allowed constant in the question whenever the solution relies on it."""
+    for constant in constants:
+        stated = [g for g in draft.givens if g.name == constant.name
+                  and not ungrounded(draft.stem, [g], [])]
+        if stated:
+            continue
+        # Drop the author's own unstated definition, e.g. a step "g = 9.8".
+        givens = [g for g in draft.givens if g.name != constant.name]
+        steps = [s for s in draft.steps
+                 if s.name != constant.name or used_names(s.expression)]
+        if not any(constant.name in used_names(s.expression) for s in steps):
+            continue
+        value = f"{constant.name} = {constant.value:g} {constant.unit}".strip()
+        draft = draft.model_copy(update={
+            "stem": f"{draft.stem.strip()} (Take {value}.)",
+            "givens": givens + [Given(**constant.model_dump())],
+            "steps": steps,
+        })
+    return draft
+
+
+# ---- building the question, key, options and solution ----------------------
+
+def show(value: float) -> str:
+    """Whole numbers exactly, everything else to three significant figures."""
+    if abs(value - round(value)) < 1e-9 * max(1, abs(value)) and abs(value) < 1e6:
+        return str(round(value))
+    if 1e-3 <= abs(value) < 1e6:
+        rounded = float(f"{value:.3g}")
+        digits = max(0, 2 - math.floor(math.log10(abs(rounded))))
+        return f"{rounded:.{digits}f}"
+    mantissa, exponent = f"{value:.2e}".split("e")
+    return f"{mantissa} × 10^{int(exponent)}"
+
+
+def _with_unit(value: float, unit: str) -> str:
+    return f"{show(value)} {unit}".strip()
+
+
+def build_item(draft: AuthorDraft, slot: Slot) -> Item:
+    """Compute key, options and worked solution. Raises CalcError if impossible."""
+    names = run_program(draft.givens, draft.steps)
+    raw_unit = draft.answer_unit.strip()
+    unit = parse_unit(raw_unit)
+    label = "" if unit == parse_unit("") else raw_unit
+
+    def in_unit(quantity) -> float:
+        if not quantity.is_compatible_with(unit):
+            raise CalcError(f"answer has units '{quantity.units}', not '{raw_unit}'")
+        return float(quantity.to(unit).magnitude)
+
+    final = draft.steps[-1]
+    key = in_unit(names[final.name])
+    if not label and {"radian", "degree"} & {u for u, _ in names[final.name].unit_items()}:
+        raise CalcError("the answer is an angle, so answer_unit must be radian or degree")
+    if not 1e-30 < abs(key) < 1e30:
+        raise CalcError("the answer is zero or out of a sensible range")
+
+    stem = draft.stem.strip()
+    if label:
+        stem += f" (Answer in {label}.)"
+    if show(key) != str(round(key)):
+        stem += " (Round to three significant figures.)"
+
+    solution = [f"{g.name} = {_with_unit(g.value, g.unit)}" for g in draft.givens]
+    for step in draft.steps:
+        quantity = names[step.name]
+        if isinstance(quantity, Formula):
+            solution.append(f"{step.name} = {step.expression.split('=')[-1].strip()}")
+            continue
+        if step is final:
+            result = _with_unit(key, label)
+        else:
+            symbol = "" if quantity.unitless else f"{quantity.units:~P}"
+            result = _with_unit(float(quantity.magnitude), symbol)
+        formula = step.expression.split("=")[-1].strip()
+        solution.append(f"{step.name} = {formula} = {result}")
+
+    options, correct = [], None
+    if slot.question_type == QuestionType.SINGLE_MCQ:
+        options, correct = _options(draft, names, key, label, in_unit)
+    return Item(
+        stem=stem, answer=_with_unit(key, label), answer_value=key, answer_unit=label,
+        options=options, correct_option=correct, solution=solution, draft=draft,
+    )
+
+
+def _options(draft, names, key, label, in_unit) -> tuple[list[str], int]:
+    """Key plus three computed distractors, clearly different, in numeric order."""
+    candidates = []
+    for wrong in draft.wrong_approaches:
+        try:
+            candidates.append(in_unit(evaluate(wrong.expression, names)))
+        except CalcError:
+            continue  # An unusable mistake is simply not offered.
+    whole = show(key) == str(round(key))
+    fallbacks = [key * factor for factor in (2, 0.5, 1.5, 0.75, 1.25, 3, 4, 0.6, 0.4)]
+    candidates += [v for v in fallbacks if not whole or v == round(v)]
+    if whole:  # small keys such as 1 or 3
+        candidates += [key + d for d in (1, 2, 3, 4)]
+
+    chosen = [key]
+    for value in candidates:
+        plausible = 0.02 < abs(value / key) < 50
+        if not label and 0 < key < 1:  # probability-like: 1.9 would give itself away
+            plausible = plausible and 0 < value < 1
+        distinct = all(abs(value - c) > 0.05 * max(abs(value), abs(c)) for c in chosen)
+        if plausible and distinct:
+            chosen.append(value)
+        if len(chosen) == 4:
+            break
+    if len(chosen) < 4:
+        raise CalcError("could not compute three distinct wrong options")
+    ordered = sorted(chosen)
+    return [_with_unit(v, label) for v in ordered], ordered.index(key) + 1
+
+
+# ---- defects code can prove ------------------------------------------------
+
+def stem_defects(stem: str) -> list[str]:
+    defects = []
+    if re.search(r"\b(figure|diagram|graph|table|image)\b.{0,25}\b(shown|below|above|given)\b"
+                 r"|\bshown (in|below|above)\b", stem, re.I):
+        defects.append("The question refers to a figure that does not exist.")
+    if re.search(r"\(?\b[Aa1][).]\s.+\(?\b[Bb2][).]\s.+\(?\b[Cc3][).]\s", stem, re.S):
+        defects.append("The question text contains its own options.")
+    if re.search(r"\\[a-zA-Z(\[]|\$", stem):
+        defects.append("The question contains LaTeX or $ signs; write plain text.")
+    if stem.count("?") > 1:
+        defects.append("The question asks more than one thing.")
+    return defects
+
+
+def author_defects(draft: AuthorDraft) -> list[str]:
+    defects = stem_defects(draft.stem)
+    defects += [f"The question does not state: {p}"
+                for p in ungrounded(draft.stem, draft.givens, draft.steps)]
+    return defects
+
+
+def is_duplicate(stem: str, earlier: list[str], threshold: float = 0.7) -> bool:
+    """Same wording apart from the numbers counts as a duplicate."""
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[a-z]{3,}", text.lower()))
+
+    mine = words(stem)
+    return any(len(mine & other) / max(1, len(mine | other)) >= threshold
+               for other in map(words, earlier))
+
+
+# ---- judging the evidence --------------------------------------------------
+
+def judge_solver(label: str, model: str, draft: SolverDraft, item: Item) -> SolverEvidence:
+    """Execute a blind solver's program and compare it with the computed key."""
+    def evidence(status: str, detail: str) -> SolverEvidence:
+        return SolverEvidence(solver=label, model=model, status=status,
+                              detail=detail, draft=draft)
+
+    if not draft.solvable:
+        return evidence("unsolvable", draft.issue or "reported as unsolvable")
+    try:
+        names = run_program(draft.givens, draft.steps)
+        assumed = ungrounded(item.stem, draft.givens, draft.steps)
+    except CalcError as exc:
+        return evidence("unusable", str(exc))
+    if assumed:
+        return evidence("unusable", "used data not in the question: " + "; ".join(assumed))
+    answer = names[draft.steps[-1].name]
+    key = run_program(item.draft.givens, item.draft.steps)[item.draft.steps[-1].name]
+    status = "agrees" if same_value(answer, key) else "disagrees"
+    return evidence(status, f"computed {answer.magnitude:.6g} {answer.units}")
+
+
+def decide(defects: list[str], solvers: list[SolverEvidence], topic: str,
+           topic_found: str | None, critic: CriticReport | None) -> Verdict:
+    """ACCEPT only on complete, unanimous evidence. Definite defects outrank gaps."""
+    failures, missing = list(defects), []
+    for evidence in solvers:
+        text = f"{evidence.solver} ({evidence.model}) {evidence.status}: {evidence.detail}"
+        if evidence.status in ("disagrees", "unsolvable"):
+            failures.append(text)
+        elif evidence.status == "unusable":
+            missing.append(text)
+    if len({e.model for e in solvers}) < 2:
+        missing.append("Evidence from two different solver models is required.")
+    if topic_found is None:
+        missing.append("Topic check is missing.")
+    elif topic_found != topic:
+        failures.append(f"Wrong topic: expected '{topic}', found '{topic_found}'.")
+    if critic is None:
+        missing.append("Critic report is missing.")
+    else:
+        failures += [
+            f"Critic: '{name}' is false. {critic.issue}".strip()
+            for name in ("enough_information", "one_interpretation",
+                         "consistent_and_realistic", "within_topic")
+            if not getattr(critic, name)
+        ]
+    decision = (Decision.REJECT if failures
+                else Decision.ABSTAIN if missing
+                else Decision.ACCEPT)
+    return Verdict(decision=decision, failures=failures, missing=missing)
