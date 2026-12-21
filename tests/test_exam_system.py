@@ -3,8 +3,18 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from app.exam.calc import CalcError, Given, Quantity, Step, evaluate, run_program, same_value
+from app.exam.calc import (
+    CalcError,
+    Given,
+    Quantity,
+    Step,
+    evaluate,
+    linked_calculations,
+    run_program,
+    same_value,
+)
 from app.exam.checks import (
+    POLICY_VERSION,
     apply_constants,
     author_defects,
     build_item,
@@ -20,6 +30,7 @@ from app.exam.models import (
     AuthorDraft,
     CriticReport,
     Decision,
+    DifficultyLevel,
     ExamConfig,
     Slot,
     SolverDraft,
@@ -236,7 +247,7 @@ class Script:
 def config(**extra):
     fields = dict(
         exam_id="t1", title="Test", duration_minutes=10, max_attempts_per_question=2,
-        sections=[dict(name="A", subject="physics", question_type="single_mcq", count=2,
+        sections=[dict(name="A", subject="physics", question_type="single_mcq", count=2, difficulty="easy",
                        marks=4, topics=[dict(name="Kinematics", scope="motion")])])
     return ExamConfig(**{**fields, **extra})
 
@@ -400,6 +411,92 @@ def test_function_can_be_defined_before_it_is_integrated():
 def test_undefined_symbols_are_still_refused(steps):
     with pytest.raises(CalcError):
         run_program([], [Step(name=n, expression=e) for n, e in steps])
+
+
+def curve_question(steps, stem="Find the area under the curve f(x) = 3x^2 + 2x - 1 "
+                                "from x = 0 to x = 3."):
+    return AuthorDraft(
+        idea="x", stem=stem, answer_unit="",
+        givens=[Given(name=n, value=v) for n, v in
+                zip(("a", "b", "c", "lo", "hi"), (3, 2, 1, 0, 3))],
+        steps=[Step(name=f"s{i}", expression=e) for i, e in enumerate(steps)])
+
+
+@pytest.mark.parametrize("steps, problem", [
+    (["integral(a*x**2 + b*x - c, x, lo, hi)"], "below the x-axis"),
+    (["a*x**2 + b*x - c", "integral(s0, x, lo, hi)"], "below the x-axis"),
+    (["integral(abs(a*x**2 + b*x - c), x, lo, hi)"], "below the x-axis"),
+    (["hi**3 + hi**2 - hi"], "integral()"),
+])
+def test_ambiguous_area_is_rejected(steps, problem):
+    defects = author_defects(curve_question(steps))
+    assert len(defects) == 1 and problem in defects[0]
+
+
+def test_unambiguous_areas_and_plain_integrals_pass():
+    crossing = ["integral(a*x**2 + b*x - c, x, lo, hi)"]
+    assert author_defects(curve_question(["integral(a*x**2 + b*x + c, x, lo, hi)"])) == []
+    assert author_defects(curve_question(["integral(a*x**2, x, lo, hi)"])) == []  # touches 0
+    assert author_defects(curve_question(
+        crossing, "Evaluate the integral of 3x^2 + 2x - 1 from x = 0 to x = 3.")) == []
+    assert author_defects(curve_question(
+        ["a*b"], "A rectangle has sides 3 m and 2 m. Points 1, 0 are marked. Find its area.")) == []
+
+
+@pytest.mark.parametrize("steps, count", [
+    (["a*b"], 1),
+    (["a*b", "s0"], 1),                                # a copy adds nothing
+    (["0", "a*b"], 1),                                 # nor does a bare value
+    (["a**2", "s0/(2*b)"], 1),                         # nor does splitting one formula
+    (["a + b", "a*b"], 1),                             # unused step
+    (["a*x**2 + b", "integral(s0, x, lo, hi)"], 1),    # writing f(x) down
+    (["a*b", "s0 - c", "s1/a"], 3),
+    (["a/(a + b)", "1 - s0"], 2),
+])
+def test_only_real_linked_calculations_are_counted(steps, count):
+    d = curve_question(steps)
+    assert linked_calculations(d.givens, d.steps) == count
+
+
+def test_question_too_simple_for_its_difficulty_is_rejected():
+    assert author_defects(draft(), DifficultyLevel.EASY) == []
+    assert "Too simple" in author_defects(draft(), DifficultyLevel.MEDIUM)[0]
+
+
+def test_exam_from_older_rules_is_not_mixed_with_new_questions(tmp_path):
+    first = build(tmp_path, Script())
+    first.run()
+    path = first.folder / "attempts.jsonl"
+    path.write_text(path.read_text(encoding="utf-8").replace(POLICY_VERSION, "v5"),
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="older checking rules"):
+        build(tmp_path, Script()).run()
+
+
+def test_name_written_inside_an_expression_can_be_used_later():
+    d = AuthorDraft(
+        idea="x", stem="A ball is thrown up at 20 m/s with g = 10 m/s^2. Find the flight time.",
+        answer_unit="s", givens=[Given(name="v", value=20, unit="m/s"),
+                                 Given(name="g", value=10, unit="m/s^2")],
+        steps=[Step(name="s1", expression="t_up = v/g"),
+               Step(name="s2", expression="t_all = 2*t_up")])
+    item = build_item(d, slot("numerical"))
+    assert item.answer == "4 s" and item.solution[-2:] == ["t_up = v/g = 2 s",
+                                                           "t_all = 2*t_up = 4 s"]
+
+
+def test_written_name_never_replaces_another_value():
+    with pytest.raises(CalcError):  # a name used before its own definition stays unknown
+        run_program([], [Step(name="s1", expression="t = 2*t")])
+    with pytest.raises(CalcError, match="twice"):
+        run_program([], [Step(name="s1", expression="t = 2"), Step(name="s2", expression="t = 3")])
+    names = run_program([Given(name="v", value=5)], [Step(name="s1", expression="v = 7*2"),
+                                                    Step(name="s2", expression="v + 1")])
+    assert names["s2"].magnitude == 6
+
+
+def test_question_asking_for_two_results_is_rejected():
+    assert author_defects(draft(stem=STEM[:-1] + ", then find its average speed."))
 
 
 def test_latex_is_rejected():

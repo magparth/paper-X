@@ -51,6 +51,35 @@ SUBJECT_RULES = {
 }
 
 
+# Examples stay within the subject: a physics example made the author write physics for maths.
+LINKED_STEPS = {
+    "physics": {
+        "medium": "find the acceleration from the change in speed, then the distance",
+        "hard": "find the friction force, then the acceleration, then the time taken",
+    },
+    "mathematics": {
+        "medium": "area = integral(a*x**2 + b, x, lo, hi), then average = area / (hi - lo); or "
+                  "find the last term of a progression, then its sum",
+        "hard": "find where two curves meet, then the area between them, then its ratio to "
+                "another area",
+    },
+    "chemistry": {
+        "medium": "find the moles from the mass, then the concentration",
+        "hard": "find the moles of reactant, then the moles of product, then the product's mass",
+    },
+}
+
+
+def _difficulty_rule(slot: Slot) -> str:
+    if slot.difficulty.value == "easy":
+        return "The solution needs one formula."
+    count = {"medium": 2, "hard": 3}[slot.difficulty.value]
+    return (f"The solution needs at least {count} linked steps: find a quantity the question does "
+            "not state, then build on it. Write each as its own step. The question itself asks "
+            "only for the final result. Pattern (adapt it to the "
+            f"topic, do not copy it): {LINKED_STEPS[slot.subject.value][slot.difficulty.value]}.")
+
+
 def _repair_prompt(draft, error: str) -> str:
     """Return an agent's own program with the reason it could not run. Never mentions
     the key or any other agent, so a repair cannot steer towards an expected answer."""
@@ -79,6 +108,7 @@ class AuthorAgent:
         return self.client.generate_structured(
             prompt=f"""You write original questions for a national competitive exam.
 Write ONE {slot.difficulty.value} {slot.subject.value} question with a single numerical answer.
+{_difficulty_rule(slot)}
 
 {level}TOPIC: {slot.topic.name}
 ALLOWED SCOPE: {slot.topic.scope}
@@ -93,7 +123,9 @@ RULES FOR THE QUESTION
 - Do not put answer options or the answer in the question.
 - Ask for a result that needs the topic's own methods.{constants}
 - easy = one formula; medium = two linked ideas; hard = three or more linked ideas.
+- If you ask for an area under a curve, the curve must stay above the x-axis between the limits.
 {PROGRAM_RULES}
+stem: the complete question in words, exactly as the student reads it, with every value stated.
 answer_unit: the unit the answer should be given in ("" for a pure number).
 wrong_approaches: three typical student mistakes, each as one expression using the same
 names. Each must give a different wrong value.

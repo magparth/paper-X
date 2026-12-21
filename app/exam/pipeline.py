@@ -135,6 +135,9 @@ class ExamBuilder:
                 raise ValueError(f"'{self.config.exam_id}' already exists with a different "
                                  "configuration. Choose a new exam_id.")
         self.attempts = self.read_attempts(self.folder)
+        if any(a.policy_version != POLICY_VERSION for a in self.attempts):
+            raise ValueError(f"'{self.config.exam_id}' was started with older checking rules. "
+                             "Its files are kept; build a new exam instead.")
 
     @staticmethod
     def read_attempts(folder: Path) -> list[Attempt]:
@@ -208,7 +211,7 @@ class ExamBuilder:
             for repairs_left in (2, 1, 0):
                 try:
                     item = build_item(draft, slot)
-                    defects = author_defects(draft)
+                    defects = author_defects(draft, slot.difficulty)
                     break
                 except CalcError as exc:
                     if not repairs_left:
@@ -243,8 +246,8 @@ class ExamBuilder:
             record = accepted[slot.slot_id]
             item = build_item(record.draft, slot)
             solvers = [judge_solver(e.solver, e.model, e.draft, item) for e in record.solvers]
-            verdict = decide(author_defects(record.draft), solvers, slot.topic.name,
-                             record.topic_found, record.critic)
+            verdict = decide(author_defects(record.draft, slot.difficulty), solvers,
+                             slot.topic.name, record.topic_found, record.critic)
             if item != record.item or verdict.decision != Decision.ACCEPT:
                 raise RuntimeError(f"Final audit failed for {slot.slot_id}; no paper issued.")
 

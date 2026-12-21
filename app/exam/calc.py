@@ -276,6 +276,18 @@ def _claim(name: str, names: dict) -> None:
         raise CalcError(f"name '{name}' is defined twice")
 
 
+def written_name(step: Step, givens: list[Given], steps: list[Step]) -> str:
+    """The name a model wrote inside the expression ("t_up = v/g"), if it is a new one.
+
+    Models often label the step differently but use this name in later steps.
+    """
+    left, equals, _ = step.expression.partition("=")
+    left = left.strip()
+    taken = {g.name for g in givens} | {s.name for s in steps} | RESERVED_NAMES
+    clear = step.expression.count("=") == 1 and left.isidentifier() and left not in taken
+    return left if equals and clear else step.name
+
+
 def run_program(givens: list[Given], steps: list[Step]) -> dict:
     """Execute the steps in order; the last step is the answer."""
     if not steps:
@@ -297,6 +309,10 @@ def run_program(givens: list[Given], steps: list[Step]) -> dict:
             if step is steps[-1] or nested:
                 raise
             names[step.name] = Formula(tree)
+        written = written_name(step, givens, steps)
+        if written != step.name:
+            _claim(written, names)
+            names[written] = names[step.name]
     return names
 
 
@@ -315,3 +331,48 @@ def literals(expression: str) -> list[float]:
 
 def used_names(expression: str) -> set[str]:
     return {n.id for n in ast.walk(_parse(expression)) if isinstance(n, ast.Name)}
+
+
+def _is_calculation(expression: str) -> bool:
+    """False for a bare value, a copy, or one quantity merely rescaled, squared or rooted."""
+    nodes = list(ast.walk(_parse(expression)))
+    names = {n.id for n in nodes if isinstance(n, ast.Name)}
+    if names & set(_BOUND_FUNCTIONS) or len(names - RESERVED_NAMES) > 1:
+        return True
+    return bool(names - RESERVED_NAMES) and any(isinstance(n, (ast.Add, ast.Sub)) for n in nodes)
+
+
+def linked_calculations(givens: list[Given], steps: list[Step]) -> int:
+    """How many steps really calculate something that the final answer depends on."""
+    values = run_program(givens, steps)
+    needed, count = {steps[-1].name}, 0
+    for step in reversed(steps):
+        if needed & {step.name, written_name(step, givens, steps)}:
+            needed |= used_names(step.expression)
+            # Writing down f(x) for a later integral is not a calculation yet.
+            if not isinstance(values[step.name], Formula):
+                count += _is_calculation(step.expression)
+    return count
+
+
+def integrands_below_zero(givens: list[Given], steps: list[Step]) -> list[str]:
+    """Integrals whose curve is negative somewhere, so "area" could mean two things."""
+    names = run_program(givens, steps)
+    found = []
+    for step in steps:
+        for call in ast.walk(_parse(step.expression)):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "integral"):
+                continue
+            body, variable = call.args[0], call.args[1].id
+            while isinstance(body, ast.Name) and isinstance(names.get(body.id), Formula):
+                body = names[body.id].tree
+            if (isinstance(body, ast.Call) and isinstance(body.func, ast.Name)
+                    and body.func.id == "abs"):
+                body = body.args[0]  # abs() picks one meaning; the wording still has two.
+            low, high = (_plain(_walk(arg, names)) for arg in call.args[2:])
+            curve = [_plain(_walk(body, {**names, variable: Quantity(low + (high - low) * i / 400)}))
+                     for i in range(401)]
+            if min(curve) < -1e-9 * max(map(abs, curve)):
+                found.append(step.name)
+    return found

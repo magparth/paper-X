@@ -21,7 +21,7 @@ MODELS = {"qwen3:4b", "qwen3:8b"}
 def form(**subject):
     fields = {"subject": "physics", "level": "Class 11-12", "question_type": "single_mcq",
               "syllabus": "Kinematics: motion", "constants": "g = 10 m/s^2",
-              "easy": "1", "medium": "0", "hard": "1", "marks": "4", "negative_marks": "1"}
+              "easy": "2", "medium": "0", "hard": "0", "marks": "4", "negative_marks": "1"}
     return {"title": "My Exam!", "duration_minutes": 30, "subjects": [{**fields, **subject}]}
 
 
@@ -48,7 +48,7 @@ def call(service):
 
 
 def test_form_becomes_a_configuration():
-    section = config_from_form(form()).sections[0]
+    section = config_from_form(form(easy="1", hard="1")).sections[0]
     assert [d.value for d in section.difficulties()] == ["easy", "hard"]
     assert section.level == "Class 11-12" and section.constants[0].value == 10
 

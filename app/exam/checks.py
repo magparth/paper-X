@@ -9,17 +9,21 @@ from app.exam.calc import (
     Given,
     Step,
     evaluate,
+    integrands_below_zero,
+    linked_calculations,
     literals,
     parse_unit,
     run_program,
     same_value,
     used_names,
+    written_name,
 )
 from app.exam.models import (
     AuthorDraft,
     Constant,
     CriticReport,
     Decision,
+    DifficultyLevel,
     Item,
     QuestionType,
     Slot,
@@ -28,7 +32,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v5-self-repair"
+POLICY_VERSION = "v7-area-and-difficulty"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -141,8 +145,9 @@ def build_item(draft: AuthorDraft, slot: Slot) -> Item:
     solution = [f"{g.name} = {_with_unit(g.value, g.unit)}" for g in draft.givens]
     for step in draft.steps:
         quantity = names[step.name]
+        step_name = written_name(step, draft.givens, draft.steps)
         if isinstance(quantity, Formula):
-            solution.append(f"{step.name} = {step.expression.split('=')[-1].strip()}")
+            solution.append(f"{step_name} = {step.expression.split('=')[-1].strip()}")
             continue
         if step is final:
             result = _with_unit(key, label)
@@ -150,7 +155,7 @@ def build_item(draft: AuthorDraft, slot: Slot) -> Item:
             symbol = "" if quantity.unitless else f"{quantity.units:~P}"
             result = _with_unit(float(quantity.magnitude), symbol)
         formula = step.expression.split("=")[-1].strip()
-        solution.append(f"{step.name} = {formula} = {result}")
+        solution.append(f"{step_name} = {formula} = {result}")
 
     options, correct = [], None
     if slot.question_type == QuestionType.SINGLE_MCQ:
@@ -202,15 +207,45 @@ def stem_defects(stem: str) -> list[str]:
         defects.append("The question text contains its own options.")
     if re.search(r"\\[a-zA-Z(\[]|\$", stem):
         defects.append("The question contains LaTeX or $ signs; write plain text.")
-    if stem.count("?") > 1:
+    if stem.count("?") > 1 or re.search(
+            r"\b(then|and|also)\s+(find|calculate|determine|compute|evaluate)\b", stem, re.I):
         defects.append("The question asks more than one thing.")
     return defects
 
 
-def author_defects(draft: AuthorDraft) -> list[str]:
+def area_defects(draft: AuthorDraft) -> list[str]:
+    """Below the x-axis, "area" may mean the signed integral or the enclosed region."""
+    if not (re.search(r"\bareas?\b", draft.stem, re.I)
+            and re.search(r"\b(curves?|parabolas?|graphs?|functions?|x-axis)\b|\b[a-z]\(x\)|\by\s*=",
+                          draft.stem, re.I)):
+        return []
+    if not any("integral" in used_names(s.expression) for s in draft.steps):
+        return ["An area under a curve must be calculated with integral() so it can be checked."]
+    if integrands_below_zero(draft.givens, draft.steps):
+        return ["The curve goes below the x-axis, so 'area' is ambiguous. Use a curve that "
+                "stays above it between the limits."]
+    return []
+
+
+# A minimum only: enough linked steps do not prove that a question is hard.
+MIN_CALCULATIONS = {DifficultyLevel.EASY: 1, DifficultyLevel.MEDIUM: 2, DifficultyLevel.HARD: 3}
+
+
+def difficulty_defects(draft: AuthorDraft, difficulty: DifficultyLevel) -> list[str]:
+    count, needed = linked_calculations(draft.givens, draft.steps), MIN_CALCULATIONS[difficulty]
+    if count >= needed:
+        return []
+    return [f"Too simple: the solution has {count} linked calculation(s), but a "
+            f"{difficulty.value} question needs at least {needed}."]
+
+
+def author_defects(draft: AuthorDraft, difficulty: DifficultyLevel | None = None) -> list[str]:
     defects = stem_defects(draft.stem)
     defects += [f"The question does not state: {p}"
                 for p in ungrounded(draft.stem, draft.givens, draft.steps)]
+    defects += area_defects(draft)
+    if difficulty is not None:
+        defects += difficulty_defects(draft, difficulty)
     return defects
 
 

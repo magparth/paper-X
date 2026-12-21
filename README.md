@@ -44,7 +44,7 @@ plus formulas) and code executes them with physical units attached.
 |---|---|---|
 | Author | model | Writes a question, its solution program, and typical student mistakes |
 | Build | code | Computes the key, the wrong options and the worked solution |
-| Code checks | code | Units, unstated data, missing figures, embedded options, duplicates |
+| Code checks | code | Units, unstated data, ambiguous areas, too few steps for the difficulty, missing figures, duplicates |
 | Solver A and B | two different models | See only the question text and write their own programs |
 | Topic check | model | Names the topic without being told the intended one |
 | Critic | model | Looks for ambiguity, missing data, contradictions, off-topic content |
@@ -71,8 +71,11 @@ Have a subject expert review every paper. In early local runs, 12 accepted quest
 checked by hand: all 12 keys were correct, but 2 questions had other flaws (one off topic,
 one ambiguous). That sample is far too small to state an accuracy. Known gaps:
 
-- Difficulty and student level are requested from the author model but not verified.
-- "Area under a curve" questions can be ambiguous when the curve crosses the axis.
+- Difficulty is checked only as a minimum number of linked calculations (easy 1, medium 2,
+  hard 3). That rules out trivial questions but does not prove a question is hard.
+- Student level is requested from the author model but not verified.
+- The default author model often writes questions too simple for "medium". In the last two
+  medium-only test exams, 5 of 6 and 3 of 6 questions were filled, so no paper was issued.
 - Both solvers come from the same model family, so they can share mistakes.
 
 Agreement between independent solutions is strong evidence, not proof. Measure
