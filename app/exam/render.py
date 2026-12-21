@@ -129,6 +129,20 @@ def write_results(folder: Path, config: ExamConfig, slots: list[Slot],
         results_html(config, slots, attempts), encoding="utf-8")
 
 
+PARTIAL_FILES = ("INCOMPLETE_paper.html", "CONFIDENTIAL_INCOMPLETE_solutions.html")
+
+
+def write_partial(folder: Path, config: ExamConfig, slots: list[Slot],
+                  accepted: dict[str, Attempt]) -> None:
+    """Save the verified questions of an unfinished exam, marked so it cannot pass for a paper."""
+    questions = [(slot, accepted[slot.slot_id].item) for slot in slots if slot.slot_id in accepted]
+    marked = config.model_copy(update={
+        "title": f"INCOMPLETE, NOT FOR USE ({len(questions)} of {len(slots)} questions): "
+                 f"{config.title}"})
+    for name, page in zip(PARTIAL_FILES, (paper_html, solutions_html)):
+        (folder / name).write_text(page(marked, questions), encoding="utf-8")
+
+
 def write_exam(folder: Path, config: ExamConfig, questions: list[tuple[Slot, Item]]) -> None:
     paper, solutions = paper_html(config, questions), solutions_html(config, questions)
     files = {
@@ -143,3 +157,5 @@ def write_exam(folder: Path, config: ExamConfig, questions: list[tuple[Slot, Ite
     (folder / "sha256.json").write_text(json.dumps(
         {name: hashlib.sha256(content).hexdigest() for name, content in files.items()},
         indent=2), encoding="utf-8")
+    for name in PARTIAL_FILES:  # replaced by the finished paper
+        (folder / name).unlink(missing_ok=True)

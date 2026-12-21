@@ -202,7 +202,7 @@ async function act(path, body) {
 // ---- exams ----
 const open = new Set();
 const STATUS = { running: "Building", stopping: "Stopping after this question", issued: "Paper ready", incomplete: "Not finished" };
-const LINKS = { "paper.html": "Question paper", "CONFIDENTIAL_solutions.html": "Answers and solutions", "CONFIDENTIAL_results.html": "All attempts" };
+const LINKS = { "paper.html": "Question paper", "CONFIDENTIAL_solutions.html": "Answers and solutions", "INCOMPLETE_paper.html": "Verified questions so far", "CONFIDENTIAL_INCOMPLETE_solutions.html": "Answers so far", "CONFIDENTIAL_results.html": "All attempts" };
 let last = "";
 
 function examView(exam, detail) {

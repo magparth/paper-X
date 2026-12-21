@@ -24,7 +24,8 @@ from app.llm.client import LocalLLMClient
 
 PAGE = Path(__file__).with_name("index.html")
 FILES = {"paper.html", "CONFIDENTIAL_solutions.html", "CONFIDENTIAL_results.html",
-         "CONFIDENTIAL_key.json"}
+         "CONFIDENTIAL_key.json", "INCOMPLETE_paper.html",
+         "CONFIDENTIAL_INCOMPLETE_solutions.html"}
 EXAM_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_QUESTIONS = 200
 

@@ -499,6 +499,20 @@ def test_question_asking_for_two_results_is_rejected():
     assert author_defects(draft(stem=STEM[:-1] + ", then find its average speed."))
 
 
+def test_unfinished_exam_keeps_its_verified_questions(tmp_path):
+    builder = build(tmp_path, Script())
+    builder.should_stop = lambda: bool(builder.accepted())  # stop after the first question
+    assert not builder.run()
+    partial = builder.folder / "INCOMPLETE_paper.html"
+    text = partial.read_text(encoding="utf-8")
+    assert "INCOMPLETE, NOT FOR USE (1 of 2 questions)" in text and "a*t" not in text
+    assert "96 m" in (builder.folder / "CONFIDENTIAL_INCOMPLETE_solutions.html").read_text(
+        encoding="utf-8")
+    assert not (builder.folder / "paper.html").exists()
+    builder.should_stop = lambda: False
+    assert builder.run() and (builder.folder / "paper.html").exists() and not partial.exists()
+
+
 def test_latex_is_rejected():
     assert author_defects(draft(stem=STEM + " Use $a$."))
     assert author_defects(draft(stem=STEM + " Use \\frac{1}{2}."))

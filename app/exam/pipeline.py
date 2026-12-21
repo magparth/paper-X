@@ -28,7 +28,7 @@ from app.exam.models import (
     Topic,
     Verdict,
 )
-from app.exam.render import write_exam, write_results
+from app.exam.render import write_exam, write_partial, write_results
 from app.llm.client import LocalLLMClient
 
 # make_client(model, temperature, seed) -> object with generate_structured()
@@ -152,6 +152,8 @@ class ExamBuilder:
             file.write(attempt.model_dump_json() + "\n")
         self.attempts.append(attempt)
         write_results(self.folder, self.config, self.slots, self.attempts)
+        if attempt.verdict.decision == Decision.ACCEPT:
+            write_partial(self.folder, self.config, self.slots, self.accepted())
 
     def _earlier_exam_stems(self) -> list[str]:
         return [a.item.stem for path in self.root.glob("*/attempts.jsonl")

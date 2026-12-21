@@ -58,6 +58,8 @@ Output in `data/exams/<exam_id>/` (ignored by Git):
 
 - `paper.html`: for candidates. Print it, or save it as PDF, from any browser.
 - `CONFIDENTIAL_solutions.html` and `CONFIDENTIAL_key.json`
+- `INCOMPLETE_paper.html` and `CONFIDENTIAL_INCOMPLETE_solutions.html`: the verified questions
+  of an unfinished exam, updated after each one and replaced by the paper once it is complete
 - `CONFIDENTIAL_results.html`: every attempt, including rejected ones, and why
 - `attempts.jsonl`: the same with all raw evidence
 - `report.json` and `sha256.json`
