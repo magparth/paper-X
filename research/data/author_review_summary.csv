@@ -1,0 +1,4 @@
+model,Sound,Wrong answer key,Flawed question,Rejected by code checks
+Spark-X2.6 4B,8,1,0,21
+Qwen3.5 4B,8,9,2,11
+Qwen3 4B,13,0,2,15

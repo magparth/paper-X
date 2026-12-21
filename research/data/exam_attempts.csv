@@ -1,0 +1,6 @@
+run,policy_version,attempts,minutes,Accepted,Stopped: author's output unusable,Stopped: code checks,Stopped: solvers,Stopped: topic check or critic
+demo-001,v3-executed-consensus,27,18.7,5,15,1,6,0
+demo-002,v4-blind-topic-check,22,13.2,1,13,0,8,0
+demo-003,v5-self-repair,23,29.8,6,9,1,5,2
+demo-004,v6-area-and-difficulty,39,29.2,5,10,18,5,1
+demo-005,v7-area-and-difficulty,31,23.7,3,8,14,4,2

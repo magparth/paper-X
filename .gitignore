@@ -11,4 +11,4 @@ __pycache__/
 .vscode/
 
 # Generated: issued exams contain confidential keys
-data/
+/data/
