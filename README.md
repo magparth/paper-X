@@ -24,7 +24,13 @@ Start Ollama (`ollama serve`) if it is not already running, then open the web ap
 
 Go to http://localhost:8000. For each subject, choose the level, paste the syllabus (one
 topic per line), and set how many easy, medium and hard questions you want. The page shows
-progress and links to the paper and answers. It is reachable only from your own computer.
+each question as it is verified, previews the paper, and downloads the question paper and the
+answer key as PDF, or every file as a ZIP. Questions verified so far can be downloaded before the
+exam is finished; those files are marked INCOMPLETE. The page is reachable only from your own
+computer.
+
+The page is already built, so Node.js is not needed to use it. To change it, see
+[frontend/README.md](frontend/README.md).
 
 Or use the command line with a configuration file:
 
@@ -88,7 +94,8 @@ change.
 
 | File | Purpose |
 |---|---|
-| `app/web/` | Web app |
+| `frontend/` | Web page source (React, TypeScript) |
+| `app/web/` | Web server; serves the built page from `app/web/static/` |
 | `app/main.py` | Command line |
 | `app/exam/pipeline.py` | Runs the agents, retries, resumes, issues the paper |
 | `app/exam/agents.py` | Prompts for the author, solvers, topic check and critic |
