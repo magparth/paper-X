@@ -109,6 +109,55 @@ def test_zero_fits_any_unit_and_cancellation_is_exact():
         evaluate("v + 1", names)
 
 
+def test_written_zero_fits_any_unit_but_a_zero_value_does_not_hide_a_unit_error():
+    names = {"t": Quantity(10, "s"), "a": Quantity(1, "m/s^2"), "v": Quantity(5, "m/s"),
+             "u": Quantity(0, "m/s")}
+    assert same_value(evaluate("0*t + a*t**2/2", names), Quantity(50, "m"))
+    assert same_value(evaluate("a*t**2/2 - 0*t", names), Quantity(50, "m"))
+    with pytest.raises(CalcError):
+        evaluate("v - u/t", names)  # meant (v - u)/t; u = 0 must not hide the slip
+
+
+def physics(*steps, **givens):
+    values = {"h0": (20, "m"), "v0": (15, "m/s"), "g": (10, "m/s^2"), **givens}
+    return run_program([Given(name=n, value=v, unit=u) for n, (v, u) in values.items()],
+                       [Step(name=f"s{i}", expression=e) for i, e in enumerate(steps)])
+
+
+def test_calculus_keeps_units():
+    landing = physics("h0 + v0*t - g*t**2/2", "root(s0, t, 0, 10)")["s1"]
+    assert same_value(landing, Quantity(4, "s"))
+    moved = physics("integral(v0 - g*t, t, 0, 1)")["s0"]
+    assert same_value(moved, Quantity(10, "m"))
+    timed = physics("integral(a*t + b, t, lo, hi)", a=(2, "m/s^2"), b=(1, "m/s"),
+                    lo=(0, "s"), hi=(4, "s"))["s0"]
+    assert same_value(timed, Quantity(20, "m"))
+    slope = physics("derivative(h0 + v0*t - g*t**2/2, t, 1)")["s0"]
+    assert same_value(slope, Quantity(5, "m/s"))
+
+
+@pytest.mark.parametrize("steps, givens", [
+    (["integral(v0 - g*t, t, lo, hi)"], {"lo": (0, "s"), "hi": (2, "m")}),  # mixed limits
+    (["integral(t + h0*t, t, 0, 1)"], {}),  # no unit for t fits
+    (["total(v0*k, k, lo, 3)"], {"lo": (1, "s")}),
+])
+def test_calculus_with_unclear_units_is_refused(steps, givens):
+    with pytest.raises(CalcError):
+        physics(*steps, **givens)
+
+
+def test_function_names_can_name_values():
+    names = run_program([Given(name="a", value=2, unit=""), Given(name="hi", value=3, unit="")],
+                        [Step(name="integral", expression="integral(a*x**2, x, 0, hi)"),
+                         Step(name="average", expression="integral / hi")])
+    assert names["average"].magnitude == pytest.approx(6)
+    assert linked_calculations([Given(name="a", value=2, unit=""), Given(name="hi", value=3, unit="")],
+                               [Step(name="integral", expression="integral(a*x**2, x, 0, hi)"),
+                                Step(name="double", expression="2*integral")]) == 1
+    with pytest.raises(CalcError):
+        run_program([], [Step(name="pi", expression="3")])
+
+
 @pytest.mark.parametrize("expression, expected", [
     ("sin(q)", 0.5), ("sin(q*pi/180)", 0.5), ("sin(pi/180*q)", 0.5), ("sin(q*(pi/180))", 0.5),
     ("sin(2*(q*pi/180))", 3**0.5 / 2), ("sin(asin(0.5)*180/pi)", 0.5), ("sin(pi/6)", 0.5),

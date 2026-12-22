@@ -29,6 +29,10 @@ class UnknownName(CalcError):
     """A symbol has no value (yet)."""
 
 
+class UnitMismatch(CalcError):
+    """Units that cannot be combined."""
+
+
 class Formula:
     """A step such as f = a*x**2 + c, kept symbolic until integral() etc. supply x."""
 
@@ -74,7 +78,7 @@ def _plain(value) -> float:
     try:
         return float(value.to(ureg.dimensionless).magnitude)
     except pint.DimensionalityError as exc:
-        raise CalcError(f"expected a pure number, got units '{value.units}'") from exc
+        raise UnitMismatch(f"expected a pure number, got units '{value.units}'") from exc
 
 
 def _whole(value) -> int:
@@ -120,6 +124,9 @@ _CONSTANTS = {"pi": math.pi, "e": math.e}
 # derivative(f, x, at) | integral(f, x, a, b) | root(f, x, lo, hi) | total(f, k, a, b)
 _BOUND_FUNCTIONS = {"derivative": 3, "integral": 4, "root": 4, "total": 4}
 RESERVED_NAMES = set(_FUNCTIONS) | set(_BOUND_FUNCTIONS) | {"pi"}
+# Function names stay usable as value names: "integral = integral(f, x, 0, 1)" is unambiguous.
+_UNCLAIMABLE = {"pi"}
+_BASE_UNITS = ["second", "meter", "kilogram", "ampere", "kelvin", "mole", "radian"]
 
 
 def _parse(expression: str) -> ast.expr:
@@ -133,6 +140,14 @@ def _parse(expression: str) -> ast.expr:
     if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
         raise CalcError("expression is too large")
     return tree
+
+
+def _written_zero(node: ast.AST) -> bool:
+    """A zero written as such ("0" or "0 * t"), not a value that happens to be zero."""
+    if isinstance(node, ast.Constant):
+        return node.value == 0
+    return (isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div))
+            and _written_zero(node.left))
 
 
 def _add(left, right):
@@ -180,6 +195,10 @@ def _walk(node: ast.AST, names: dict):
         return -value if isinstance(node.op, ast.USub) else value
     if isinstance(node, ast.BinOp):
         left, right = _walk(node.left, names), _walk(node.right, names)
+        if isinstance(node.op, (ast.Add, ast.Sub)) and _written_zero(node.left):
+            return right if isinstance(node.op, ast.Add) else -right
+        if isinstance(node.op, (ast.Add, ast.Sub)) and _written_zero(node.right):
+            return left
         if isinstance(node.op, ast.Add):
             return _add(left, right)
         if isinstance(node.op, ast.Sub):
@@ -202,6 +221,64 @@ def _walk(node: ast.AST, names: dict):
     raise CalcError(f"unsupported syntax '{type(node).__name__}'")
 
 
+def _fits(body: ast.expr, names: dict, variable: str, value) -> bool:
+    """True if the curve can be evaluated with the variable in these units."""
+    try:
+        _walk(body, {**names, variable: value})
+        return True
+    except (UnitMismatch, pint.DimensionalityError):
+        return False
+    except Exception:
+        return True  # e.g. sqrt of a negative at this point: the units themselves are fine
+
+
+def _variable_unit(body: ast.expr, names: dict, variable: str, limits: list):
+    """The unit of x in integral(f, x, a, b): from the limits, else the only one f accepts."""
+    given = {limit.units for limit in limits if not limit.unitless}
+    if given:
+        unit = limits[[not limit.unitless for limit in limits].index(True)].units
+        if not all(limit.unitless and limit.magnitude == 0 or limit.is_compatible_with(unit)
+                   for limit in limits):
+            raise UnitMismatch("the limits have different units")
+        return unit
+    middle = sum(limit.magnitude for limit in limits) / len(limits) or 1.0
+    if _fits(body, names, variable, Quantity(middle)):
+        return ureg.dimensionless
+    candidates = [value.units for value in names.values()
+                  if isinstance(value, Quantity) and not value.unitless]
+    candidates += [ureg.parse_units(unit) for unit in _BASE_UNITS]
+    found: dict = {}
+    for unit in candidates:
+        dimension = Quantity(1.0, unit).dimensionality
+        if dimension not in found and _fits(body, names, variable, Quantity(middle, unit)):
+            found[dimension] = unit
+    if len(found) != 1:
+        raise UnitMismatch(f"cannot tell the unit of '{variable}': give the limits with units")
+    return next(iter(found.values()))
+
+
+def _curve(body: ast.expr, names: dict, variable: str, limits: list):
+    """f(x) as plain floats, with the units of x, f(x) and the limits as plain floats."""
+    unit = _variable_unit(body, names, variable, limits)
+    magnitudes = [limit.to(unit).magnitude if not limit.unitless else limit.magnitude
+                  for limit in limits]
+
+    def value(x):
+        return _walk(body, {**names, variable: Quantity(float(x), unit)})
+
+    middle = sum(magnitudes) / len(magnitudes)
+    sample = value(middle) if middle else value(magnitudes[-1] or 1.0)
+    out = ureg.dimensionless if sample.unitless else sample.units
+
+    def f(x):
+        result = value(x)
+        if out == ureg.dimensionless:
+            return _plain(result)
+        return float(result.to(out).magnitude) if result.magnitude else 0.0
+
+    return f, unit, out, magnitudes
+
+
 def _bound_call(name: str, args: list[ast.expr], names: dict):
     if len(args) != _BOUND_FUNCTIONS[name] or not isinstance(args[1], ast.Name):
         raise CalcError(f"wrong arguments for {name}()")
@@ -209,24 +286,23 @@ def _bound_call(name: str, args: list[ast.expr], names: dict):
     if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
            and n.func.id in _BOUND_FUNCTIONS for n in ast.walk(body)):
         raise CalcError(f"nested calls inside {name}() are not supported")
-
-    def f(x):
-        return _plain(_walk(body, {**names, variable: Quantity(float(x))}))
-
-    limits = [_plain(_walk(arg, names)) for arg in args[2:]]
+    limits = [_walk(arg, names) for arg in args[2:]]
+    if name == "total" and not all(limit.unitless for limit in limits):
+        raise UnitMismatch("total() counts whole numbers, so its limits have no units")
+    f, unit, out, limits = _curve(body, names, variable, limits)
     if name == "derivative":
         at = limits[0]
         h = 1e-3 * max(1.0, abs(at))  # five-point stencil
         slope = (f(at - 2 * h) - 8 * f(at - h) + 8 * f(at + h) - f(at + 2 * h)) / (12 * h)
-        return Quantity(slope)
+        return Quantity(slope, out / unit)
     low, high = limits
     if name == "integral":
-        return Quantity(float(mpmath.quad(f, [low, high])))
+        return Quantity(float(mpmath.quad(f, [low, high])), out * unit)
     if name == "total":
         if low != int(low) or high != int(high) or not 0 <= high - low <= 10_000:
             raise CalcError("total() needs whole limits spanning at most 10000")
-        return Quantity(sum(f(k) for k in range(int(low), int(high) + 1)))
-    return Quantity(_single_root(f, low, high))
+        return Quantity(sum(f(k) for k in range(int(low), int(high) + 1)), out)
+    return Quantity(_single_root(f, low, high), unit)
 
 
 def _single_root(f: Callable, low: float, high: float) -> float:
@@ -270,7 +346,7 @@ def evaluate(expression: str, names: dict):
 
 
 def _claim(name: str, names: dict) -> None:
-    if not name.isidentifier() or name in RESERVED_NAMES:
+    if not name.isidentifier() or name in _UNCLAIMABLE:
         raise CalcError(f"invalid name '{name}'")
     if name in names:
         raise CalcError(f"name '{name}' is defined twice")
@@ -333,13 +409,25 @@ def used_names(expression: str) -> set[str]:
     return {n.id for n in ast.walk(_parse(expression)) if isinstance(n, ast.Name)}
 
 
+def called_functions(expression: str) -> set[str]:
+    return {n.func.id for n in ast.walk(_parse(expression))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+
+def _values_used(tree: ast.expr) -> set[str]:
+    """Names used as values, not as the function being called."""
+    functions = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and id(n) not in functions}
+
+
 def _is_calculation(expression: str) -> bool:
     """False for a bare value, a copy, or one quantity merely rescaled, squared or rooted."""
-    nodes = list(ast.walk(_parse(expression)))
-    names = {n.id for n in nodes if isinstance(n, ast.Name)}
-    if names & set(_BOUND_FUNCTIONS) or len(names - RESERVED_NAMES) > 1:
+    tree = _parse(expression)
+    nodes = list(ast.walk(tree))
+    names = _values_used(tree) - _UNCLAIMABLE
+    if called_functions(expression) & set(_BOUND_FUNCTIONS) or len(names) > 1:
         return True
-    return bool(names - RESERVED_NAMES) and any(isinstance(n, (ast.Add, ast.Sub)) for n in nodes)
+    return bool(names) and any(isinstance(n, (ast.Add, ast.Sub)) for n in nodes)
 
 
 def linked_calculations(givens: list[Given], steps: list[Step]) -> int:
@@ -370,9 +458,9 @@ def integrands_below_zero(givens: list[Given], steps: list[Step]) -> list[str]:
             if (isinstance(body, ast.Call) and isinstance(body.func, ast.Name)
                     and body.func.id == "abs"):
                 body = body.args[0]  # abs() picks one meaning; the wording still has two.
-            low, high = (_plain(_walk(arg, names)) for arg in call.args[2:])
-            curve = [_plain(_walk(body, {**names, variable: Quantity(low + (high - low) * i / 400)}))
-                     for i in range(401)]
+            limits = [_walk(arg, names) for arg in call.args[2:]]
+            f, _, _, (low, high) = _curve(body, names, variable, limits)
+            curve = [f(low + (high - low) * i / 400) for i in range(401)]
             if min(curve) < -1e-9 * max(map(abs, curve)):
                 found.append(step.name)
     return found

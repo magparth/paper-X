@@ -8,6 +8,7 @@ from app.exam.calc import (
     Formula,
     Given,
     Step,
+    called_functions,
     evaluate,
     integrands_below_zero,
     linked_calculations,
@@ -32,7 +33,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v7-area-and-difficulty"
+POLICY_VERSION = "v8-units-in-calculus"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -219,7 +220,7 @@ def area_defects(draft: AuthorDraft) -> list[str]:
             and re.search(r"\b(curves?|parabolas?|graphs?|functions?|x-axis)\b|\b[a-z]\(x\)|\by\s*=",
                           draft.stem, re.I)):
         return []
-    if not any("integral" in used_names(s.expression) for s in draft.steps):
+    if not any("integral" in called_functions(s.expression) for s in draft.steps):
         return ["An area under a curve must be calculated with integral() so it can be checked."]
     if integrands_below_zero(draft.givens, draft.steps):
         return ["The curve goes below the x-axis, so 'area' is ambiguous. Use a curve that "

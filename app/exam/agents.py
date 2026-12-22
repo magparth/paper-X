@@ -28,8 +28,8 @@ A computer executes it, so never calculate results yourself.
   perm(n,k), derivative(f, x, at), integral(f, x, a, b), root(f, x, lo, hi), total(f, k, a, b).
   In the last four, f is an expression in the variable, e.g. integral(3*x**2 + 1, x, 0, 2).
   root finds where f equals zero between lo and hi, e.g. root(x**2 - 5*x + 6, x, 2.5, 10).
-  Their variable is a pure number, so with physical units use the closed formula instead,
-  e.g. the quadratic formula (-b + sqrt(b**2 - 4*a*c)) / (2*a).
+  They work with units: the variable takes the unit of the limits, or the only unit that fits,
+  e.g. root(h0 + v0*t - g*t**2/2, t, 0, 10) gives a time in s.
 EXAMPLE A: "A wire carries 2 A at 12 V for 60 s. How much energy is used?"
   givens: I = 2 "A", V = 12 "V", t = 60 "s"
   steps: P = V * I; energy = P * t
