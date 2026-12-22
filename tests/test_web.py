@@ -159,3 +159,37 @@ def test_other_sites_and_paths_are_refused(call, service, tmp_path):
     assert call("GET", "/files/../secret.txt")[0] == 404
     assert call("GET", "/files/%2e%2e/secret.txt")[0] == 404
     assert call("GET", "/api/exams/..")[0] == 400
+
+
+# ---- starting Ollama with the page -----------------------------------------------
+
+class FakeProcess:
+    pid = 1
+
+    def __init__(self, exits=False):
+        self.exits = exits
+
+    def poll(self):
+        return 1 if self.exits else None
+
+
+def test_ollama_is_started_only_when_it_is_not_running(tmp_path, monkeypatch):
+    from app.web import ollama
+
+    monkeypatch.setattr(ollama, "find_ollama", lambda: "ollama")
+    monkeypatch.setattr(ollama, "stop", lambda process: None)
+    launched = []
+
+    def launch(command, **_):
+        launched.append(command)
+        return FakeProcess()
+
+    common = dict(log_dir=tmp_path, launch=launch, sleep=lambda _: None)
+    assert ollama.start(running=lambda _: True, **common) is None and not launched
+    answers = iter([False, False, True])
+    assert ollama.start(running=lambda _: next(answers), **common) is not None
+    assert launched == [["ollama", "serve"]]
+    # A remote server or a crashing one is never waited on forever.
+    assert ollama.start("http://example.com:11434", running=lambda _: False, **common) is None
+    crash = dict(common, launch=lambda command, **_: FakeProcess(exits=True))
+    assert ollama.start(running=lambda _: False, **crash) is None

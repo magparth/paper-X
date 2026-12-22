@@ -16,11 +16,14 @@ python -m venv .venv
 
 ## Build an exam
 
-Start Ollama (`ollama serve`) if it is not already running, then open the web app:
+Open the web app:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.web
 ```
+
+It starts Ollama if it is not already running, and stops it again on Ctrl+C (only if the
+page started it). Use `--no-ollama` to manage Ollama yourself.
 
 Go to http://localhost:8000. For each subject, choose the level, paste the syllabus (one
 topic per line), and set how many easy, medium and hard questions you want. The page shows

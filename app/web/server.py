@@ -23,6 +23,7 @@ from app.exam.calc import CalcError, parse_unit
 from app.exam.models import AgentModels, Constant, Decision, ExamConfig, Topic
 from app.exam.pipeline import ClientFactory, ExamBuilder, local_client
 from app.llm.client import LocalLLMClient
+from app.web import ollama
 
 STATIC = Path(__file__).with_name("static")  # built from frontend/ (npm run build)
 ASSET = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|woff2|svg|png)")
@@ -353,10 +354,17 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Exam builder web interface")
     parser.add_argument("--port", type=int, default=8000)
-    port = parser.parse_args().port
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(ExamService()))
-    print(f"Open http://localhost:{port}  (Ctrl+C to quit)", flush=True)
+    parser.add_argument("--no-ollama", action="store_true",
+                        help="do not start Ollama automatically")
+    args = parser.parse_args()
+    started = None if args.no_ollama else ollama.start()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(ExamService()))
+    print(f"Open http://localhost:{args.port}  (Ctrl+C to quit)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("Stopped. Unfinished exams can be resumed.")
+    finally:
+        if started:
+            ollama.stop(started)
+            print("Stopped Ollama.", flush=True)
