@@ -4,10 +4,12 @@ import random
 
 from app.exam.models import (
     AuthorDraft,
+    Brief,
     CriticReport,
     Slot,
     SolverDraft,
     Topic,
+    TopicPlan,
     TopicReport,
 )
 
@@ -30,17 +32,26 @@ A computer executes it, so never calculate results yourself.
   root finds where f equals zero between lo and hi, e.g. root(x**2 - 5*x + 6, x, 2.5, 10).
   They work with units: the variable takes the unit of the limits, or the only unit that fits,
   e.g. root(h0 + v0*t - g*t**2/2, t, 0, 10) gives a time in s.
-EXAMPLE A: "A wire carries 2 A at 12 V for 60 s. How much energy is used?"
-  givens: I = 2 "A", V = 12 "V", t = 60 "s"
+FORMAT EXAMPLES (they show how to write a program; never reuse their situations or numbers)
+EXAMPLE A: "A kettle draws 7 A from a 230 V supply for 150 s. How much energy does it use?"
+  givens: I = 7 "A", V = 230 "V", t = 150 "s"
   steps: P = V * I; energy = P * t
-EXAMPLE B: "A bag has 4 red and 6 blue balls. Two are drawn without replacement. What is the
-probability that both are red?"
-  givens: red = 4 "", blue = 6 "", drawn = 2 ""
-  steps: total_balls = red + blue; p = comb(red, drawn) / comb(total_balls, drawn)
-EXAMPLE C: "Evaluate the definite integral of 4x^3 - 5 from x = 1 to x = 2."
-  givens: a = 4 "", c = 5 "", lo = 1 "", hi = 2 ""
-  steps: area = integral(a*x**3 - c, x, lo, hi)
+EXAMPLE B: "A raffle sells 40 tickets, of which 3 win. Ana buys 2 tickets. What is the
+probability that she wins at least once?"
+  givens: tickets = 40 "", winners = 3 "", bought = 2 ""
+  steps: losers = tickets - winners; p = 1 - comb(losers, bought) / comb(tickets, bought)
+EXAMPLE C: "Evaluate the definite integral of 7 - x^2/3 from x = -1 to x = 2."
+  givens: a = 7 "", b = 3 "", lo = -1 "", hi = 2 ""
+  steps: area = integral(a - x**2/b, x, lo, hi)
 """
+# Drafts that copy these are rejected as duplicates.
+EXAMPLE_STEMS = [
+    "A kettle draws 7 A from a 230 V supply for 150 s. How much energy does it use?",
+    "A raffle sells 40 tickets, of which 3 win. Ana buys 2 tickets. What is the probability "
+    "that she wins at least once?",
+    "Evaluate the definite integral of 7 - x^2/3 from x = -1 to x = 2.",
+]
+EXAMPLE_NUMBERS = [{7.0, 230.0, 150.0}, {40.0, 3.0, 2.0}, {7.0, 3.0, -1.0, 2.0}]
 
 SUBJECT_RULES = {
     "physics": "State the value of every physical constant you use, for example g = 10 m/s^2.",
@@ -51,33 +62,14 @@ SUBJECT_RULES = {
 }
 
 
-# Examples stay within the subject: a physics example made the author write physics for maths.
-LINKED_STEPS = {
-    "physics": {
-        "medium": "find the acceleration from the change in speed, then the distance",
-        "hard": "find the friction force, then the acceleration, then the time taken",
-    },
-    "mathematics": {
-        "medium": "area = integral(a*x**2 + b, x, lo, hi), then average = area / (hi - lo); or "
-                  "find the last term of a progression, then its sum",
-        "hard": "find where two curves meet, then the area between them, then its ratio to "
-                "another area",
-    },
-    "chemistry": {
-        "medium": "find the moles from the mass, then the concentration",
-        "hard": "find the moles of reactant, then the moles of product, then the product's mass",
-    },
-}
-
-
 def _difficulty_rule(slot: Slot) -> str:
     if slot.difficulty.value == "easy":
-        return "The solution needs one formula."
+        return "The solution needs one formula. If the idea's method has several steps, ask only "\
+               "for the first."
     count = {"medium": 2, "hard": 3}[slot.difficulty.value]
     return (f"The solution needs at least {count} linked steps: find a quantity the question does "
             "not state, then build on it. Write each as its own step. The question itself asks "
-            "only for the final result. Pattern (adapt it to the "
-            f"topic, do not copy it): {LINKED_STEPS[slot.subject.value][slot.difficulty.value]}.")
+            "only for the final result. If the idea's method is shorter, extend it.")
 
 
 def _repair_prompt(draft, error: str) -> str:
@@ -98,10 +90,22 @@ class AuthorAgent:
     def __init__(self, client):
         self.client = client
 
-    def write(self, slot: Slot, avoid: list[str], feedback: str = "") -> AuthorDraft:
+    def write(self, slot: Slot, avoid: list[str], feedback: str = "", brief: Brief | None = None,
+              tried: tuple[str, ...] = ()) -> AuthorDraft:
         used = "\n".join(f"- {stem[:160]}" for stem in avoid[-5:]) or "- none yet"
         level = f"STUDENT LEVEL: {slot.level}\n" if slot.level else ""
         retry = f"YOUR PREVIOUS ATTEMPT WAS REJECTED: {feedback}" if feedback else ""
+        if tried:
+            retry += ("\nYOUR EARLIER DRAFTS FOR THIS QUESTION (all rejected; do not write any of "
+                      "them again, not even with new numbers):\n"
+                      + "\n".join(f"- {stem[:160]}" for stem in tried[-4:]))
+        plan = ""
+        if brief:
+            idea = brief.idea
+            plan = ("\nTHIS QUESTION" + (f"\nSITUATION: {idea.situation}\nASK FOR: {idea.find}"
+                                         f"\nMETHOD: {idea.method}" if idea else "")
+                    + f"\nSHAPE: {brief.shape}\nFollow the situation and method. If the shape "
+                    "does not suit them, ask directly. Choose your own numbers.")
         constants = "".join(f"\n- You may use {c.name} = {c.value:g} {c.unit}. Use only the name "
                             f"{c.name}; do not define it and do not mention it in the question."
                             for c in slot.constants)
@@ -112,7 +116,7 @@ Write ONE {slot.difficulty.value} {slot.subject.value} question with a single nu
 
 {level}TOPIC: {slot.topic.name}
 ALLOWED SCOPE: {slot.topic.scope}
-The question must test exactly this topic.
+The question must test exactly this topic.{plan}
 
 RULES FOR THE QUESTION
 - State every value needed. {SUBJECT_RULES[slot.subject.value]}
@@ -140,6 +144,38 @@ QUESTIONS ALREADY USED (choose a clearly different situation):
     def repair(self, draft: AuthorDraft, error: str) -> AuthorDraft:
         return self.client.generate_structured(
             prompt=_repair_prompt(draft, error), response_model=AuthorDraft)
+
+
+class PlannerAgent:
+    """Lists different question ideas for one topic, once per exam, from the user's syllabus."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def plan(self, topic: Topic, subject: str, level: str, count: int) -> TopicPlan:
+        who = f" for {level} students" if level else ""
+        pure = " They are pure mathematics questions, not physics problems." \
+            if subject == "mathematics" else ""
+        return self.client.generate_structured(
+            prompt=f"""You plan a national exam. List {count} different ideas for {subject}
+questions{who}, each with a single numerical answer.
+
+TOPIC: {topic.name}
+SCOPE: {topic.scope}
+
+- Spread the ideas over the whole scope. No two may use the same situation or ask for the same
+  kind of quantity.
+- Each must be solvable with the standard formulas of this topic at this level, from data that
+  the question states.
+- Avoid the most famous textbook examples.{pure}
+- Give no numbers; the question writer chooses them.
+
+For each idea give:
+situation: one sentence describing what happens or what is given.
+find: the one quantity the question asks for.
+method: the chain of quantities from the data to the answer, e.g. "first X from Y, then Z".""",
+            response_model=TopicPlan,
+        )
 
 
 class SolverAgent:

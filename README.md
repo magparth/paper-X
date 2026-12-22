@@ -48,13 +48,24 @@ plus formulas) and code executes them with physical units attached.
 
 | Stage | Who | What it does |
 |---|---|---|
-| Author | model | Writes a question, its solution program, and typical student mistakes |
+| Planner | model | Once per topic, lists different question ideas (situation, quantity asked, method) from the syllabus |
+| Author | model | Writes a question to one idea, its solution program, and typical student mistakes |
 | Build | code | Computes the key, the wrong options and the worked solution |
-| Code checks | code | Units, unstated data, ambiguous areas, too few steps for the difficulty, missing figures, duplicates |
+| Code checks | code | Units, unstated data, ambiguous areas, too few steps for the difficulty, missing figures, duplicates of earlier questions and of the prompt's examples |
 | Solver A and B | two different models | See only the question text and write their own programs |
 | Topic check | model | Names the topic without being told the intended one |
 | Critic | model | Looks for ambiguity, missing data, contradictions, off-topic content |
 | Gate | code | Accepts only complete, unanimous evidence |
+
+Questions differ within and across exams because nothing about them is fixed in advance.
+For each topic, the planner reads the user's own syllabus line (for example "Quantum physics:
+photoelectric effect, de Broglie wavelength") and lists 6 to 12 different ideas. These are
+saved in `plan.json`. Questions on the same topic each start from a different idea, retries
+move on to further ideas, and each attempt is also given a shape such as "work backwards" or
+"two stages". The author sees its own rejected drafts so it does not repeat them. Each exam
+has a random seed, stored in its `config.json`, so a run can be repeated exactly. Any topic
+works, but only within physics, mathematics and chemistry, and only for questions with a
+numerical answer.
 
 A rejected question is replaced by a new one. If any question cannot be verified, **no
 paper is issued**; rerun the same command to continue where it stopped. Before issuing,
@@ -75,15 +86,19 @@ numerical entry. Purely conceptual questions are excluded because code cannot ch
 
 ## Status: research prototype
 
-Have a subject expert review every paper. In early local runs, 12 accepted questions were
-checked by hand: all 12 keys were correct, but 2 questions had other flaws (one off topic,
-one ambiguous). That sample is far too small to state an accuracy. Known gaps:
+Have a subject expert review every paper. In local runs, 28 accepted questions were checked
+by hand (by the developer, not an independent expert): all 28 keys were correct, but 3
+questions had other flaws (one off topic, two ambiguous). That sample is far too small to
+state an accuracy. Known gaps:
 
 - Difficulty is checked only as a minimum number of linked calculations (easy 1, medium 2,
   hard 3). That rules out trivial questions but does not prove a question is hard.
 - Student level is requested from the author model but not verified.
-- The default author model often writes questions too simple for "medium". In the last two
-  medium-only test exams, 5 of 6 and 3 of 6 questions were filled, so no paper was issued.
+- The default author model often writes questions too simple for "medium". The last
+  medium-only test exam was issued with 6 of 6 questions, but needed 44 attempts and two
+  reruns; the one before it filled 3 of 6.
+- The critic can miss a second valid answer, for example a common ratio of +2√2 or -2√2
+  when only r^2 = 8 is fixed by the question.
 - Both solvers come from the same model family, so they can share mistakes.
 
 Agreement between independent solutions is strong evidence, not proof. Measure
@@ -98,7 +113,8 @@ change.
 | `app/web/` | Web server; serves the built page from `app/web/static/` |
 | `app/main.py` | Command line |
 | `app/exam/pipeline.py` | Runs the agents, retries, resumes, issues the paper |
-| `app/exam/agents.py` | Prompts for the author, solvers, topic check and critic |
+| `app/exam/agents.py` | Prompts for the planner, author, solvers, topic check and critic |
+| `app/exam/variety.py` | Gives each attempt one planned idea and a question shape |
 | `app/exam/calc.py` | Executes solution programs safely, with units |
 | `app/exam/checks.py` | Code checks, answer options, and the accept/reject rule |
 | `app/exam/render.py` | Paper, solutions and results pages |

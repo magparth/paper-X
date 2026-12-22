@@ -34,10 +34,16 @@ from app.exam.models import (
     ExamConfig,
     Slot,
     SolverDraft,
+    Subject,
     Constant,
+    Idea,
+    TopicPlan,
     TopicReport,
 )
 from app.exam.pipeline import ExamBuilder
+from app.exam.agents import EXAMPLE_NUMBERS, EXAMPLE_STEMS
+from app.exam.checks import copies_numbers
+from app.exam.variety import brief
 
 STEM = "A car starts from rest and accelerates at 3 m/s^2 for 8 s. How far does it travel?"
 
@@ -271,6 +277,10 @@ QUESTIONS = [
 ]
 
 
+IDEAS = [Idea(situation=f"situation {i}", find=f"quantity {i}", method=f"method {i}")
+         for i in range(6)]
+
+
 class Script:
     """Stands in for every model and records what each agent was shown."""
 
@@ -290,6 +300,8 @@ class Script:
                 {"mistake": "SECRET-MISTAKE", "expression": "a*t**2"}])
         if response_model is TopicReport:
             return TopicReport(reasoning="r", choice=self.topic_choice)
+        if response_model is TopicPlan:
+            return TopicPlan(ideas=IDEAS)
         return self.solver_reply if response_model is SolverDraft else critic()
 
 
@@ -379,6 +391,99 @@ def test_results_page_lists_rejected_attempts(tmp_path):
     builder.run()
     page = (builder.folder / "CONFIDENTIAL_results.html").read_text(encoding="utf-8")
     assert page.count("REJECT") == 4 and "not filled" in page
+
+
+# ---- variety -------------------------------------------------------------------
+
+def test_each_exam_stores_its_own_seed_and_resume_keeps_it(tmp_path):
+    first = build(tmp_path, Script())
+    first.run()
+    seed = json.loads((first.folder / "config.json").read_text())["seed"]
+    assert seed is not None and first.attempts[0].seed == seed + 1
+    assert build(tmp_path, Script()).config.seed is None  # not opened yet
+    resumed = build(tmp_path, Script())
+    resumed.run()
+    assert resumed.config.seed == seed
+    with pytest.raises(ValueError, match="seed"):
+        build(tmp_path, Script(), seed=seed + 1).run()
+    other = build(tmp_path, Script(), exam_id="t2")
+    other.run()
+    assert other.config.seed != seed
+
+
+def test_slots_on_one_topic_get_different_ideas():
+    def ideas(slot, slots, attempts=1):
+        return [brief(7, "Kinematics", IDEAS, DifficultyLevel.MEDIUM, slot, slots, n).idea
+                for n in range(1, attempts + 1)]
+
+    assert ideas(0, 3) == ideas(0, 3)  # the same seed gives the same brief
+    first_tries = [ideas(k, 3)[0] for k in range(3)]
+    assert len(set(map(str, first_tries))) == 3
+    # Retries of one slot never take an idea another slot on the topic starts with.
+    retries = {str(i) for k in range(3) for i in ideas(k, 3, attempts=2)}
+    assert len(retries) == 6
+    easy = {brief(7, "K", IDEAS, DifficultyLevel.EASY, 0, 1, n).shape for n in range(1, 30)}
+    assert easy <= {"Ask for the result from the stated data.",
+                    "State the final result and ask for one of the inputs instead (work backwards)."}
+    assert brief(7, "K", [], DifficultyLevel.HARD, 0, 1, 1).idea is None
+
+
+def test_planner_lists_ideas_once_and_the_author_writes_to_them(tmp_path):
+    script = Script(solver("a*t**2"))
+    topics = [dict(name="Quantum physics", scope="photoelectric effect, de Broglie wavelength")]
+    sections = [dict(name="A", subject="physics", question_type="single_mcq", count=1,
+                     difficulty="easy", marks=4, topics=topics)]
+    builder = build(tmp_path, script, sections=sections)
+    builder.run()
+    plans = [p for kind, p in script.prompts if kind is TopicPlan]
+    assert len(plans) == 1 and "photoelectric effect, de Broglie wavelength" in plans[0]
+    saved = json.loads((builder.folder / "plan.json").read_text(encoding="utf-8"))
+    assert len(saved["Quantum physics"]["ideas"]) == 6
+    first, second = [p for kind, p in script.prompts if kind is AuthorDraft]
+    idea = builder.attempts[0].brief.idea
+    assert f"SITUATION: {idea.situation}" in first and f"METHOD: {idea.method}" in first
+    assert "EARLIER DRAFTS" not in first
+    assert "YOUR EARLIER DRAFTS" in second and QUESTIONS[0][:60] in second
+    assert builder.attempts[1].brief.idea != idea
+
+    resumed = build(tmp_path, script, sections=sections, max_attempts_per_question=3)
+    resumed.run()
+    assert len([p for kind, p in script.prompts if kind is TopicPlan]) == 1  # read from disk
+
+
+def test_a_failed_plan_still_lets_the_author_write(tmp_path):
+    class NoPlan(Script):
+        def generate_structured(self, prompt, response_model):
+            if response_model is TopicPlan:
+                raise ValueError("bad json")
+            return super().generate_structured(prompt, response_model)
+
+    builder = build(tmp_path, NoPlan())
+    assert builder.run()
+    assert builder.attempts[0].brief.idea is None
+    assert not (builder.folder / "plan.json").exists()
+
+
+def test_copies_of_prompt_examples_are_rejected(tmp_path):
+    class Copier(Script):
+        def generate_structured(self, prompt, response_model):
+            reply = super().generate_structured(prompt, response_model)
+            if response_model is AuthorDraft:
+                return reply.model_copy(update={"stem": EXAMPLE_STEMS[0]})
+            return reply
+
+    script = Copier()
+    builder = build(tmp_path, script)
+    assert not builder.run()
+    assert builder.attempts[0].copied == EXAMPLE_STEMS[0]
+    assert any("Too similar" in f for f in builder.attempts[0].verdict.failures)
+    assert 'It repeats: "A kettle' in [p for k, p in script.prompts if k is AuthorDraft][1]
+    kettle = AuthorDraft(idea="x", stem="An iron uses 7 A at 230 V for 150 s. Energy?",
+                         answer_unit="J", steps=[Step(name="e", expression="I*V*t")],
+                         givens=[Given(name="I", value=7, unit="A"),
+                                 Given(name="V", value=230, unit="V"),
+                                 Given(name="t", value=150, unit="s")])
+    assert copies_numbers(kettle, EXAMPLE_NUMBERS) and not copies_numbers(draft(), EXAMPLE_NUMBERS)
 
 
 G = Constant(name="g", value=10, unit="m/s^2")

@@ -33,7 +33,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v8-units-in-calculus"
+POLICY_VERSION = "v10-topic-plans"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -250,14 +250,27 @@ def author_defects(draft: AuthorDraft, difficulty: DifficultyLevel | None = None
     return defects
 
 
-def is_duplicate(stem: str, earlier: list[str], threshold: float = 0.7) -> bool:
-    """Same wording apart from the numbers counts as a duplicate."""
+def duplicate_of(stem: str, earlier: list[str], threshold: float = 0.7) -> str | None:
+    """The earlier question with the same wording apart from the numbers, if any."""
     def words(text: str) -> set[str]:
         return set(re.findall(r"[a-z]{3,}", text.lower()))
 
     mine = words(stem)
-    return any(len(mine & other) / max(1, len(mine | other)) >= threshold
-               for other in map(words, earlier))
+    for other in earlier:
+        theirs = words(other)
+        if len(mine & theirs) / max(1, len(mine | theirs)) >= threshold:
+            return other
+    return None
+
+
+def is_duplicate(stem: str, earlier: list[str], threshold: float = 0.7) -> bool:
+    return duplicate_of(stem, earlier, threshold) is not None
+
+
+def copies_numbers(draft: AuthorDraft, examples: list[set[float]]) -> bool:
+    """A draft whose stated numbers are exactly those of a prompt example copied it."""
+    numbers = {float(g.value) for g in draft.givens}
+    return len(numbers) >= 3 and numbers in examples
 
 
 # ---- judging the evidence --------------------------------------------------

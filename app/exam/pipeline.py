@@ -1,21 +1,31 @@
 """Autonomous exam builder: generate, verify, retry, and only then issue a paper."""
 
 import json
+import random
 import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from app.exam.agents import AuthorAgent, CriticAgent, SolverAgent, TopicAgent
+from app.exam.agents import (
+    EXAMPLE_NUMBERS,
+    EXAMPLE_STEMS,
+    AuthorAgent,
+    CriticAgent,
+    PlannerAgent,
+    SolverAgent,
+    TopicAgent,
+)
 from app.exam.calc import CalcError
 from app.exam.checks import (
     POLICY_VERSION,
     apply_constants,
     author_defects,
     build_item,
+    copies_numbers,
     decide,
-    is_duplicate,
+    duplicate_of,
     judge_solver,
 )
 from app.exam.models import (
@@ -26,9 +36,11 @@ from app.exam.models import (
     Slot,
     SolverEvidence,
     Topic,
+    TopicPlan,
     Verdict,
 )
 from app.exam.render import write_exam, write_partial, write_results
+from app.exam.variety import brief, ideas_wanted
 from app.llm.client import LocalLLMClient
 
 # make_client(model, temperature, seed) -> object with generate_structured()
@@ -117,6 +129,7 @@ class ExamBuilder:
         self.slots = plan_slots(config)
         self.topics = list({t.name: t for s in config.sections for t in s.topics}.values())
         self.attempts: list[Attempt] = []
+        self.plans: dict[str, TopicPlan] = {}
 
     # ---- persistence ---------------------------------------------------------
 
@@ -124,16 +137,21 @@ class ExamBuilder:
         """Create the run folder, or resume one that has the same configuration."""
         self.folder.mkdir(parents=True, exist_ok=True)
         saved = self.folder / "config.json"
-        content = self.config.model_dump_json(indent=2)
         if not saved.exists():
-            saved.write_text(content, encoding="utf-8")
+            if self.config.seed is None:
+                self.config = self.config.model_copy(
+                    update={"seed": random.SystemRandom().randrange(1_000_000)})
+            saved.write_text(self.config.model_dump_json(indent=2), encoding="utf-8")
         else:
             # The retry budget may change between runs; the exam itself may not.
-            ignore = {"max_attempts_per_question"}
+            ignore = {"max_attempts_per_question", "seed"}
             earlier = ExamConfig.model_validate_json(saved.read_text(encoding="utf-8"))
             if earlier.model_dump(exclude=ignore) != self.config.model_dump(exclude=ignore):
                 raise ValueError(f"'{self.config.exam_id}' already exists with a different "
                                  "configuration. Choose a new exam_id.")
+            if self.config.seed not in (None, earlier.seed):
+                raise ValueError(f"'{self.config.exam_id}' was started with seed {earlier.seed}.")
+            self.config = self.config.model_copy(update={"seed": earlier.seed or 0})
         self.attempts = self.read_attempts(self.folder)
         if any(a.policy_version != POLICY_VERSION for a in self.attempts):
             raise ValueError(f"'{self.config.exam_id}' was started with older checking rules. "
@@ -161,6 +179,30 @@ class ExamBuilder:
                 for a in self.read_attempts(path.parent)
                 if a.verdict.decision == Decision.ACCEPT]
 
+    def _plan_topics(self) -> None:
+        """Ask the planner for question ideas once per topic and keep them with the exam."""
+        path = self.folder / "plan.json"
+        if path.exists():
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.plans = {name: TopicPlan.model_validate(plan) for name, plan in saved.items()}
+        for number, topic in enumerate(self.topics):
+            if topic.name in self.plans:
+                continue
+            slot = next(s for s in self.slots if s.topic.name == topic.name)
+            count = ideas_wanted(sum(s.topic.name == topic.name for s in self.slots))
+            seed = (self.config.seed or 0) + 900_000 + number
+            try:
+                planner = PlannerAgent(self.make_client(self.config.models.planner, 0.8, seed))
+                self.plans[topic.name] = planner.plan(topic, slot.subject.value, slot.level, count)
+            except Exception as exc:
+                _raise_if_offline(exc)
+                # Not saved, so a resumed run asks again; until then attempts get only a shape.
+                self.log(f"No question ideas for {topic.name}: {exc}")
+                continue
+            self.log(f"Planned {len(self.plans[topic.name].ideas)} question ideas for {topic.name}")
+            path.write_text(json.dumps({k: v.model_dump() for k, v in self.plans.items()},
+                                       indent=2), encoding="utf-8")
+
     # ---- building ------------------------------------------------------------
 
     def accepted(self) -> dict[str, Attempt]:
@@ -170,6 +212,8 @@ class ExamBuilder:
         """Fill every slot, then issue the paper. Returns False if any slot is empty."""
         self._open()
         self.old_stems = self._earlier_exam_stems()
+        if any(s.slot_id not in self.accepted() for s in self.slots):
+            self._plan_topics()
         for slot in self.slots:
             if slot.slot_id not in self.accepted() and not self.should_stop():
                 self._fill(slot)
@@ -200,16 +244,28 @@ class ExamBuilder:
             # Solver results are never shown to the author, which must not tune to them.
             feedback = ("The verifiers could not confirm it. Write a different, clearer question."
                         if attempt.solvers else why[:300])
+            if attempt.copied:
+                feedback += f' It repeats: "{attempt.copied[:160]}"'
+
 
     def _attempt(self, slot: Slot, number: int, feedback: str) -> Attempt:
         started = time.perf_counter()
-        seed = self.slots.index(slot) * 1000 + number
+        index = self.slots.index(slot)
+        seed = (self.config.seed or 0) + index * 1000 + number
         draft = item = found = critic = None
+        copied = None
         solvers: list[SolverEvidence] = []
         taken = [a.item.stem for a in self.accepted().values()]
+        tried = tuple(a.draft.stem for a in self.attempts if a.slot_id == slot.slot_id and a.draft)
+        topic_slot = sum(s.topic == slot.topic for s in self.slots[:index])
+        topic_slots = sum(s.topic == slot.topic for s in self.slots)
+        ideas = self.plans[slot.topic.name].ideas if slot.topic.name in self.plans else []
+        plan = brief(self.config.seed or 0, slot.topic.name, ideas, slot.difficulty,
+                     topic_slot, topic_slots, number)
         try:
             author = AuthorAgent(self.make_client(self.config.models.author, 0.8, seed))
-            draft = apply_constants(author.write(slot, taken, feedback), slot.constants)
+            draft = apply_constants(
+                author.write(slot, taken, feedback, plan, tried), slot.constants)
             for repairs_left in (2, 1, 0):
                 try:
                     item = build_item(draft, slot)
@@ -219,7 +275,8 @@ class ExamBuilder:
                     if not repairs_left:
                         raise
                     draft = apply_constants(author.repair(draft, str(exc)), slot.constants)
-            if is_duplicate(item.stem, taken + self.old_stems):
+            copied = duplicate_of(item.stem, taken + self.old_stems + EXAMPLE_STEMS)
+            if copied or copies_numbers(draft, EXAMPLE_NUMBERS):
                 defects.append("Too similar to a question that was already used.")
             if not defects:
                 solvers, found, critic = verify_item(
@@ -235,7 +292,7 @@ class ExamBuilder:
         return Attempt(
             slot_id=slot.slot_id, number=number, policy_version=POLICY_VERSION,
             recorded_at=datetime.now(timezone.utc).isoformat(), models=self.config.models,
-            seed=seed, draft=draft, item=item, solvers=solvers,
+            seed=seed, brief=plan, copied=copied, draft=draft, item=item, solvers=solvers,
             topic_found=found, critic=critic,
             verdict=verdict, seconds=time.perf_counter() - started,
         )

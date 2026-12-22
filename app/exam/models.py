@@ -78,6 +78,7 @@ class AgentModels(BaseModel):
     solver_a: str = "qwen3:8b"
     solver_b: str = "qwen3:4b"
     critic: str = "qwen3:8b"
+    planner: str = "qwen3:8b"
 
     @model_validator(mode="after")
     def solvers_must_differ(self):
@@ -93,6 +94,8 @@ class ExamConfig(BaseModel):
     instructions: list[str] = Field(default_factory=list)
     models: AgentModels = Field(default_factory=AgentModels)
     max_attempts_per_question: int = Field(default=8, gt=0)
+    # Chosen when the exam is created and stored with it, so a run can be repeated exactly.
+    seed: int | None = Field(default=None, ge=0)
     sections: list[Section] = Field(min_length=1)
 
 
@@ -178,6 +181,25 @@ class Verdict(BaseModel):
     missing: list[str] = Field(default_factory=list)
 
 
+class Idea(BaseModel):
+    """One question idea from the planner: what happens, what is asked, how it is solved."""
+
+    situation: str = Field(min_length=1)
+    find: str = Field(min_length=1)
+    method: str = Field(min_length=1)
+
+
+class TopicPlan(BaseModel):
+    ideas: list[Idea] = Field(min_length=1)
+
+
+class Brief(BaseModel):
+    """What one author attempt is asked to be about (see variety.py)."""
+
+    idea: Idea | None = None
+    shape: str
+
+
 class Attempt(BaseModel):
     """Audit record of one candidate, accepted or not."""
 
@@ -187,6 +209,8 @@ class Attempt(BaseModel):
     policy_version: str
     models: AgentModels
     seed: int
+    brief: Brief | None = None
+    copied: str | None = None  # the earlier question a rejected duplicate repeats
     draft: AuthorDraft | None = None
     item: Item | None = None
     solvers: list[SolverEvidence] = Field(default_factory=list)
