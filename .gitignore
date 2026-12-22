@@ -12,3 +12,6 @@ __pycache__/
 
 # Generated: issued exams contain confidential keys
 /data/
+
+# Front end: the built page in app/web/static is committed, its dependencies are not
+frontend/node_modules/
