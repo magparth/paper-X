@@ -7,10 +7,12 @@ include confidential answer keys.
 """
 
 import argparse
+import io
 import json
 import re
 import sys
 import threading
+import zipfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,7 +24,10 @@ from app.exam.models import AgentModels, Constant, Decision, ExamConfig, Topic
 from app.exam.pipeline import ClientFactory, ExamBuilder, local_client
 from app.llm.client import LocalLLMClient
 
-PAGE = Path(__file__).with_name("index.html")
+STATIC = Path(__file__).with_name("static")  # built from frontend/ (npm run build)
+ASSET = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|woff2|svg|png)")
+TYPES = {"js": "text/javascript", "css": "text/css", "woff2": "font/woff2", "svg": "image/svg+xml",
+         "png": "image/png", "json": "application/json", "html": "text/html", "zip": "application/zip"}
 FILES = {"paper.html", "CONFIDENTIAL_solutions.html", "CONFIDENTIAL_results.html",
          "CONFIDENTIAL_key.json", "INCOMPLETE_paper.html",
          "CONFIDENTIAL_INCOMPLETE_solutions.html"}
@@ -165,6 +170,49 @@ class ExamService:
                          key=lambda f: f.joinpath("config.json").stat().st_mtime, reverse=True)
         return [self.detail(folder.name, brief=True) for folder in folders]
 
+    def content(self, exam_id: str) -> dict:
+        """The verified questions with answers, for the page to preview and turn into PDFs."""
+        config = self._config(exam_id)
+        builder = ExamBuilder(config, root=self.root)
+        accepted = {a.slot_id: a.item for a in builder.read_attempts(builder.folder)
+                    if a.verdict.decision == Decision.ACCEPT}
+        questions = [(slot, accepted[slot.slot_id]) for slot in builder.slots
+                     if slot.slot_id in accepted]
+        return {
+            "exam_id": exam_id,
+            "title": config.title,
+            "duration_minutes": config.duration_minutes,
+            "instructions": config.instructions,
+            "complete": (builder.folder / "paper.html").exists(),
+            "required": len(builder.slots),
+            "questions": [{
+                "number": number,
+                "section": slot.section,
+                "subject": slot.subject.value,
+                "topic": slot.topic.name,
+                "difficulty": slot.difficulty.value,
+                "marks": slot.marks,
+                "negative_marks": slot.negative_marks,
+                "stem": item.stem,
+                "options": item.options,
+                "correct_option": item.correct_option,
+                "answer": item.answer,
+                "solution": item.solution,
+            } for number, (slot, item) in enumerate(questions, start=1)],
+        }
+
+    def archive(self, exam_id: str) -> bytes:
+        """Every finished file of one exam, as a ZIP."""
+        folder = self.root / exam_id
+        if not EXAM_ID.fullmatch(exam_id) or not folder.is_dir():
+            raise BadRequest("That exam does not exist.")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in sorted(FILES | {"report.json", "sha256.json"}):
+                if (folder / name).is_file():
+                    archive.write(folder / name, f"{exam_id}/{name}")
+        return buffer.getvalue()
+
     def detail(self, exam_id: str, brief: bool = False) -> dict:
         config = self._config(exam_id)
         builder = ExamBuilder(config, root=self.root)
@@ -205,9 +253,12 @@ def make_handler(service: ExamService):
         def log_message(self, *args):
             pass
 
-        def _send(self, status: int, body: bytes, kind: str) -> None:
+        def _send(self, status: int, body: bytes, kind: str, download: str = "") -> None:
             self.send_response(status)
-            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            text = kind.startswith("text/") or kind == "application/json"
+            self.send_header("Content-Type", f"{kind}; charset=utf-8" if text else kind)
+            if download:
+                self.send_header("Content-Disposition", f'attachment; filename="{download}"')
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -240,18 +291,37 @@ def make_handler(service: ExamService):
         def do_GET(self):
             if not self._is_local():
                 return
-            parts = self.path.split("?")[0].strip("/").split("/")
+            path, _, query = self.path.partition("?")
+            parts = path.strip("/").split("/")
+            download = "download=1" in query.split("&")
             if parts == [""]:
-                self._send(200, PAGE.read_bytes(), "text/html")
+                page = STATIC / "index.html"
+                if page.is_file():
+                    self._send(200, page.read_bytes(), "text/html")
+                else:
+                    self._send(500, b"The page has not been built. See frontend/README.md.",
+                               "text/plain")
+            elif (len(parts) == 2 and parts[0] == "assets" and ASSET.fullmatch(parts[1])
+                  and (STATIC / "assets" / parts[1]).is_file()):
+                self._send(200, (STATIC / "assets" / parts[1]).read_bytes(),
+                           TYPES[parts[1].rsplit(".", 1)[1]])
             elif parts == ["api", "state"]:
                 self._answer(lambda: {"system": service.system(), "running": service.running,
                                       "exams": service.exams()})
             elif len(parts) == 3 and parts[:2] == ["api", "exams"]:
                 self._answer(lambda: service.detail(parts[2]))
+            elif len(parts) == 4 and parts[:2] == ["api", "exams"] and parts[3] == "content":
+                self._answer(lambda: service.content(parts[2]))
+            elif len(parts) == 3 and parts[0] == "files" and parts[2] == "exam.zip":
+                try:
+                    self._send(200, service.archive(parts[1]), TYPES["zip"], f"{parts[1]}.zip")
+                except BadRequest as exc:
+                    self._json({"error": str(exc)}, 404)
             elif (len(parts) == 3 and parts[0] == "files" and EXAM_ID.fullmatch(parts[1])
                   and parts[2] in FILES and (service.root / parts[1] / parts[2]).is_file()):
-                kind = "application/json" if parts[2].endswith(".json") else "text/html"
-                self._send(200, (service.root / parts[1] / parts[2]).read_bytes(), kind)
+                kind = TYPES[parts[2].rsplit(".", 1)[1]]
+                name = f"{parts[1]}-{parts[2]}" if download else ""
+                self._send(200, (service.root / parts[1] / parts[2]).read_bytes(), kind, name)
             else:
                 self._json({"error": "Not found."}, 404)
 

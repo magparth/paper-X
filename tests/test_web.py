@@ -1,5 +1,7 @@
 import http.client
+import io
 import json
+import zipfile
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -42,6 +44,7 @@ def call(service):
         response = connection.getresponse()
         return response.status, response.read().decode("utf-8")
 
+    request.port = server.server_port
     yield request
     server.shutdown()
     server.server_close()
@@ -82,6 +85,48 @@ def test_exam_can_be_built_and_opened(call, service):
     assert status == 200 and detail["status"] == "issued" and detail["accepted"] == 2
     assert "My Exam!" in call("GET", f"/files/{exam_id}/paper.html")[1]
     assert json.loads(call("GET", "/api/state")[1])["exams"][0]["exam_id"] == exam_id
+
+
+def test_page_and_its_assets_are_served(call):
+    status, page = call("GET", "/")
+    assert status == 200 and '<div id="root">' in page
+    asset = page.split('src="/assets/')[1].split('"')[0]
+    assert call("GET", f"/assets/{asset}")[0] == 200
+    assert call("GET", "/assets/..%2Fserver.py")[0] == 404
+    assert call("GET", "/assets/missing.js")[0] == 404
+
+
+def test_finished_exam_content_and_downloads(call, service):
+    exam_id = json.loads(call("POST", "/api/exams", form())[1])["exam_id"]
+    service.thread.join(30)
+    content = json.loads(call("GET", f"/api/exams/{exam_id}/content")[1])
+    assert content["complete"] and len(content["questions"]) == 2
+    first = content["questions"][0]
+    assert first["answer"] == "96 m" and first["options"][first["correct_option"] - 1] == "96 m"
+
+    connection = http.client.HTTPConnection("127.0.0.1", call.port)
+    connection.request("GET", f"/files/{exam_id}/exam.zip")
+    response = connection.getresponse()
+    names = zipfile.ZipFile(io.BytesIO(response.read())).namelist()
+    assert response.getheader("Content-Disposition") == f'attachment; filename="{exam_id}.zip"'
+    assert f"{exam_id}/paper.html" in names and f"{exam_id}/CONFIDENTIAL_key.json" in names
+    assert not any(n.endswith(("attempts.jsonl", "config.json")) for n in names)
+
+    connection.request("GET", f"/files/{exam_id}/paper.html?download=1")
+    response = connection.getresponse()
+    response.read()
+    assert response.getheader("Content-Disposition") == f'attachment; filename="{exam_id}-paper.html"'
+    assert call("GET", "/files/nope/exam.zip")[0] == 404
+    assert call("GET", "/api/exams/nope/content")[0] == 400
+
+
+def test_unfinished_exam_content_has_only_verified_questions(service):
+    service.stop.is_set, original = (lambda: True), service.stop.is_set
+    exam_id = service.start(config_from_form(form()))
+    service.thread.join(30)
+    content = service.content(exam_id)
+    assert not content["complete"] and content["questions"] == [] and content["required"] == 2
+    service.stop.is_set = original
 
 
 def test_stopped_exam_can_continue(service):
