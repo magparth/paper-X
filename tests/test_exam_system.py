@@ -227,6 +227,23 @@ def test_rounding():
         "96", "0.333", "1230", "10.0", "3.00 × 10^8", "-2.50"]
 
 
+def test_percent_times_100_is_not_counted_twice():
+    def percent(formula):
+        d = AuthorDraft(idea="x", stem="A 3.0 g sample holds 1.0 g of hydrogen. Find the mass percentage.",
+                        answer_unit="%", givens=[Given(name="m", value=3.0, unit="g"),
+                                                 Given(name="h", value=1.0, unit="g")],
+                        steps=[Step(name="p", expression=formula)])
+        return build_item(d, slot()).answer
+    assert percent("h / m * 100") == percent("100 * h / m") == percent("h / m") == "33.3 %"
+
+
+def test_rounded_halves_get_a_rounding_note():
+    d = draft(stem="A car starts from rest and accelerates at 3 m/s^2 for 8 s. How far?")
+    d.givens[1].value = 9.219544457  # s = 127.5 m, shown as 128
+    assert "Round to three" in build_item(d, slot()).stem
+    assert "Round to three" not in build_item(draft(), slot()).stem  # 96 m is exact
+
+
 def test_duplicates_ignore_numbers():
     assert is_duplicate(STEM.replace("8", "5"), [STEM])
     assert not is_duplicate("Find the sum of the first ten terms of a series.", [STEM])

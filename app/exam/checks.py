@@ -36,7 +36,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v13-usable-plans"
+POLICY_VERSION = "v14-percent-and-rounding"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -173,8 +173,7 @@ def apply_standard_constants(draft: AuthorDraft, taken: list[Constant],
 def show(value: float) -> str:
     """Whole numbers exactly, everything else to three significant figures."""
     # Relative, so 4e-19 J is not taken for the whole number 0.
-    whole = value == 0 or (round(value) != 0 and abs(value - round(value)) < 1e-9 * abs(value))
-    if whole and abs(value) < 1e6:
+    if _whole(value) and abs(value) < 1e6:
         return str(round(value))
     if 1e-3 <= abs(value) < 1e6:
         rounded = float(f"{value:.3g}")
@@ -201,6 +200,14 @@ def _named(quantity):
     return quantity
 
 
+# "a / b * 100" with answer_unit "%" is already a percentage, not a fraction to convert.
+_TIMES_100 = re.compile(r"(\*\s*100(\.0*)?(?![\d.])|(?<![\w.])100(\.0*)?\s*\*)")
+
+
+def _whole(value: float) -> bool:
+    return value == 0 or (round(value) != 0 and abs(value - round(value)) < 1e-9 * abs(value))
+
+
 def _with_unit(value: float, unit: str) -> str:
     return f"{show(value)} {unit}".strip()
 
@@ -211,13 +218,14 @@ def build_item(draft: AuthorDraft, slot: Slot) -> Item:
     raw_unit = draft.answer_unit.strip()
     unit = parse_unit(raw_unit)
     label = "" if unit == parse_unit("") else raw_unit
+    final = draft.steps[-1]
+    scale = 100 if unit == parse_unit("%") and _TIMES_100.search(final.expression) else 1
 
     def in_unit(quantity) -> float:
         if not quantity.is_compatible_with(unit):
             raise CalcError(f"answer has units '{quantity.units}', not '{raw_unit}'")
-        return float(quantity.to(unit).magnitude)
+        return float(quantity.to(unit).magnitude) / scale
 
-    final = draft.steps[-1]
     key = in_unit(names[final.name])
     if not label and {"radian", "degree"} & {u for u, _ in names[final.name].unit_items()}:
         raise CalcError("the answer is an angle, so answer_unit must be radian or degree")
@@ -227,7 +235,7 @@ def build_item(draft: AuthorDraft, slot: Slot) -> Item:
     stem = draft.stem.strip()
     if label:
         stem += f" (Answer in {label}.)"
-    if show(key) != str(round(key)):
+    if not _whole(key):
         stem += " (Round to three significant figures.)"
 
     solution = [f"{g.name} = {_with_unit(g.value, g.unit)}" for g in draft.givens]
@@ -268,7 +276,7 @@ def _options(draft, names, key, label, in_unit) -> tuple[list[str], int]:
         value = names[step.name]
         if not isinstance(value, Formula) and value.is_compatible_with(parse_unit(label)):
             candidates.append(in_unit(value))
-    whole = show(key) == str(round(key))
+    whole = _whole(key)
     fallbacks = [key * factor for factor in (2, 0.5, 1.5, 0.75, 1.25, 3, 4, 0.6, 0.4)]
     candidates += [v for v in fallbacks if not whole or v == round(v)]
     if whole:  # small keys such as 1 or 3
