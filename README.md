@@ -68,7 +68,8 @@ move on to further ideas, and each attempt is also given a shape such as "work b
 "two stages". The author sees its own rejected drafts so it does not repeat them. Each exam
 has a random seed, stored in its `config.json`, so a run can be repeated exactly. Any topic
 works, but only within physics, mathematics and chemistry, and only for questions with a
-numerical answer.
+numerical answer. The first 4 attempts at a question follow planned ideas; later attempts let
+the author choose, so an idea it cannot write does not block the question.
 
 Standard constants (physics: h, c, m_e, q_e, G; chemistry: N_A, R) may be used by name. When a
 solution uses one without stating it, its value is printed in the question, so the question
@@ -101,9 +102,16 @@ state an accuracy. Known gaps:
 - Difficulty is checked only as a minimum number of linked calculations (easy 1, medium 2,
   hard 3). That rules out trivial questions but does not prove a question is hard.
 - Student level is requested from the author model but not verified.
-- The default author model often writes questions too simple for "medium". The last
-  medium-only test exam was issued with 6 of 6 questions, but needed 44 attempts and two
-  reruns; the one before it filled 3 of 6.
+- The default author model often writes questions too simple for "medium", or programs it
+  cannot run. The last 3 physics + 3 mathematics medium test filled 5 of 6 in 31 minutes
+  (definite integrals stayed empty: a two-step integral question usually needs solving an
+  equation, which the author model rarely programs correctly).
+- Topics far from common textbook problems are much harder for the small author model. A
+  quantum physics test (photoelectric effect, de Broglie wavelength, hydrogen energy levels)
+  accepted nothing in 12 attempts: nearly every program had unit or formula errors. The
+  checks rejected them all, so nothing wrong was printed, but no paper was issued either.
+- The smaller solver (qwen3:4b) also rejects correct questions: in one test, 3 of 7 rejected
+  Newton's-laws questions had a correct key. This costs time, not accuracy.
 - A second valid answer is caught by code only when it comes from a square root in a
   mathematics question (a common ratio of +2√2 or -2√2 when only r^2 = 8 is fixed). Other
   cases, such as two roots of an equation the question sets up, rely on the critic.

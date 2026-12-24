@@ -27,9 +27,11 @@ def find_ollama() -> str | None:
     return str(default) if default.is_file() else None
 
 
-def start(host: str = HOST, log_dir: Path | str = "data", wait: float = 30.0,
+def start(host: str = HOST, log_dir: Path | str = "data", wait: float = 120.0,
           launch=subprocess.Popen, running=is_running, sleep=time.sleep):
     """Return the Ollama process we started, or None if it was already running or cannot be.
+
+    The first start after a reboot can spend a minute finding the GPU, hence the long wait.
 
     Only a server on this computer is started; a remote OLLAMA_HOST is left alone.
     """
@@ -42,6 +44,7 @@ def start(host: str = HOST, log_dir: Path | str = "data", wait: float = 30.0,
     if not exe:
         print("Ollama is not installed; install it from https://ollama.com.", flush=True)
         return None
+    print("Starting Ollama...", flush=True)
     Path(log_dir).mkdir(parents=True, exist_ok=True)
     with open(Path(log_dir) / "ollama.log", "ab") as log:
         process = launch([exe, "serve"], stdout=log, stderr=log,

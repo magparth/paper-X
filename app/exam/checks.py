@@ -36,7 +36,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v12-two-answers-and-constants"
+POLICY_VERSION = "v13-usable-plans"
 
 # ---- is every number the program uses actually stated? ---------------------
 

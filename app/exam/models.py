@@ -184,6 +184,7 @@ class Verdict(BaseModel):
 class Idea(BaseModel):
     """One question idea from the planner: what happens, what is asked, how it is solved."""
 
+    skill: str = ""  # the part of the scope it tests; every idea a different one
     situation: str = Field(min_length=1)
     find: str = Field(min_length=1)
     method: str = Field(min_length=1)

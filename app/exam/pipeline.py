@@ -19,6 +19,7 @@ from app.exam.agents import (
 )
 from app.exam.calc import CalcError, rename_keywords
 from app.exam.checks import (
+    MIN_CALCULATIONS,
     POLICY_VERSION,
     apply_constants,
     apply_standard_constants,
@@ -43,6 +44,9 @@ from app.exam.models import (
 from app.exam.render import write_exam, write_partial, write_results
 from app.exam.variety import brief, ideas_wanted
 from app.llm.client import LocalLLMClient
+
+# Attempts on one question that follow a planned idea; later ones let the author choose.
+IDEA_ATTEMPTS = 4
 
 # make_client(model, temperature, seed) -> object with generate_structured()
 ClientFactory = Callable[[str, float, int], object]
@@ -132,6 +136,7 @@ class ExamBuilder:
         self.topics = list({t.name: t for s in config.sections for t in s.topics}.values())
         self.attempts: list[Attempt] = []
         self.plans: dict[str, TopicPlan] = {}
+        self.unplanned: set[str] = set()
 
     # ---- persistence ---------------------------------------------------------
 
@@ -181,29 +186,36 @@ class ExamBuilder:
                 for a in self.read_attempts(path.parent)
                 if a.verdict.decision == Decision.ACCEPT]
 
-    def _plan_topics(self) -> None:
-        """Ask the planner for question ideas once per topic and keep them with the exam."""
+    def _plan(self, topic: Topic) -> None:
+        """Ask the planner for question ideas once per topic and keep them with the exam.
+
+        Called before the topic's first question, so the page shows questions early.
+        """
         path = self.folder / "plan.json"
-        if path.exists():
+        if not self.plans and path.exists():
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.plans = {name: TopicPlan.model_validate(plan) for name, plan in saved.items()}
-        for number, topic in enumerate(self.topics):
-            if topic.name in self.plans:
-                continue
-            slot = next(s for s in self.slots if s.topic.name == topic.name)
-            count = ideas_wanted(sum(s.topic.name == topic.name for s in self.slots))
-            seed = (self.config.seed or 0) + 900_000 + number
-            try:
-                planner = PlannerAgent(self.make_client(self.config.models.planner, 0.8, seed))
-                self.plans[topic.name] = planner.plan(topic, slot.subject.value, slot.level, count)
-            except Exception as exc:
-                _raise_if_offline(exc)
-                # Not saved, so a resumed run asks again; until then attempts get only a shape.
-                self.log(f"No question ideas for {topic.name}: {exc}")
-                continue
-            self.log(f"Planned {len(self.plans[topic.name].ideas)} question ideas for {topic.name}")
-            path.write_text(json.dumps({k: v.model_dump() for k, v in self.plans.items()},
-                                       indent=2), encoding="utf-8")
+        if topic.name in self.plans or topic.name in self.unplanned:
+            return
+        slot = next(s for s in self.slots if s.topic.name == topic.name)
+        count = ideas_wanted(sum(s.topic.name == topic.name for s in self.slots))
+        number = [t.name for t in self.topics].index(topic.name)
+        seed = (self.config.seed or 0) + 900_000 + number
+        try:
+            planner = PlannerAgent(self.make_client(self.config.models.planner, 0.8, seed))
+            steps = max(MIN_CALCULATIONS[s.difficulty] for s in self.slots
+                        if s.topic.name == topic.name)
+            self.plans[topic.name] = planner.plan(topic, slot.subject.value, slot.level, count,
+                                                  max(2, steps))
+        except Exception as exc:
+            _raise_if_offline(exc)
+            # Not saved, so a resumed run asks again; until then attempts get only a shape.
+            self.unplanned.add(topic.name)
+            self.log(f"No question ideas for {topic.name}: {exc}")
+            return
+        self.log(f"Planned {len(self.plans[topic.name].ideas)} question ideas for {topic.name}")
+        path.write_text(json.dumps({k: v.model_dump() for k, v in self.plans.items()},
+                                   indent=2), encoding="utf-8")
 
     # ---- building ------------------------------------------------------------
 
@@ -214,8 +226,6 @@ class ExamBuilder:
         """Fill every slot, then issue the paper. Returns False if any slot is empty."""
         self._open()
         self.old_stems = self._earlier_exam_stems()
-        if any(s.slot_id not in self.accepted() for s in self.slots):
-            self._plan_topics()
         for slot in self.slots:
             if slot.slot_id not in self.accepted() and not self.should_stop():
                 self._fill(slot)
@@ -230,6 +240,7 @@ class ExamBuilder:
         return not empty
 
     def _fill(self, slot: Slot) -> None:
+        self._plan(slot.topic)
         feedback = ""
         done = sum(a.slot_id == slot.slot_id for a in self.attempts)
         for number in range(done + 1, done + 1 + self.config.max_attempts_per_question):
@@ -267,6 +278,8 @@ class ExamBuilder:
         topic_slot = sum(s.topic == slot.topic for s in self.slots[:index])
         topic_slots = sum(s.topic == slot.topic for s in self.slots)
         ideas = self.plans[slot.topic.name].ideas if slot.topic.name in self.plans else []
+        if number > IDEA_ATTEMPTS:
+            ideas = []  # a planned idea the author cannot write must not block the question
         plan = brief(self.config.seed or 0, slot.topic.name, ideas, slot.difficulty,
                      topic_slot, topic_slots, number)
         try:

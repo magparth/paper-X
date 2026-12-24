@@ -20,7 +20,8 @@ SHAPES = {
 }
 _SHAPES_FOR = {
     DifficultyLevel.EASY: ["direct", "backwards"],
-    DifficultyLevel.MEDIUM: list(SHAPES),
+    # Finding a parameter means solving an equation, which most medium drafts got wrong.
+    DifficultyLevel.MEDIUM: ["direct", "backwards", "compare", "stages"],
     DifficultyLevel.HARD: list(SHAPES),
 }
 

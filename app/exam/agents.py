@@ -108,7 +108,8 @@ class AuthorAgent:
             plan = ("\nTHIS QUESTION" + (f"\nSITUATION: {idea.situation}\nASK FOR: {idea.find}"
                                          f"\nMETHOD: {idea.method}" if idea else "")
                     + f"\nSHAPE: {brief.shape}\nFollow the situation and method. If the shape "
-                    "does not suit them, ask directly. Choose your own numbers.")
+                    "does not suit them, ask directly. Choose your own numbers. Write the method "
+                    "with the functions listed below, e.g. integrating means integral(...).")
         constants = "".join(f"\n- You may use {c.name} = {c.value:g} {c.unit}. Use only the name "
                             f"{c.name}; do not define it and do not mention it in the question."
                             for c in slot.constants)
@@ -155,10 +156,11 @@ class PlannerAgent:
     def __init__(self, client):
         self.client = client
 
-    def plan(self, topic: Topic, subject: str, level: str, count: int) -> TopicPlan:
+    def plan(self, topic: Topic, subject: str, level: str, count: int,
+             steps: int = 2) -> TopicPlan:
         who = f" for {level} students" if level else ""
-        pure = " They are pure mathematics questions, not physics problems." \
-            if subject == "mathematics" else ""
+        pure = ("\n- These are pure mathematics questions: no physical quantities, units or "
+                "physics stories." if subject == "mathematics" else "")
         return self.client.generate_structured(
             prompt=f"""You plan a national exam. List {count} different ideas for {subject}
 questions{who}, each with a single numerical answer.
@@ -166,17 +168,27 @@ questions{who}, each with a single numerical answer.
 TOPIC: {topic.name}
 SCOPE: {topic.scope}
 
-- Spread the ideas over the whole scope. No two may use the same situation or ask for the same
-  kind of quantity.
-- Each must be solvable with the standard formulas of this topic at this level, from data that
-  the question states.
+- First name a different skill from the scope for each idea, so the ideas cover the scope.
+  Two ideas that do the same calculation in different words count as one.
+- Each method needs at least {steps} linked calculations: the first finds a quantity the
+  question does not state, the next builds on it. Checking or verifying a result is not a
+  calculation.
+- Each must be solvable with the standard methods of this topic at this level, from data that
+  the question states, and the method must be mathematically and physically correct.
+- Keep to what a good textbook exercise at this level asks, not a puzzle. Each calculation is
+  a direct evaluation (a formula, a count, an integral, a derivative); at most one idea may
+  need solving an equation.
+- The answer is one number. Never ask for an expression or for a value "in terms of" a letter.
 - Avoid the most famous textbook examples.{pure}
-- Give no numbers; the question writer chooses them.
+- Give no numbers or letters for values; the question writer chooses them.
 
 For each idea give:
-situation: one sentence describing what happens or what is given.
+skill: the part of the scope it tests, different for every idea.
+situation: one sentence describing what is given.
 find: the one quantity the question asks for.
-method: the chain of quantities from the data to the answer, e.g. "first X from Y, then Z".""",
+method: the chain of calculations from the data to the answer, e.g. "first X from Y, then Z".
+Name operations, not hand techniques: "integrate f from a to b", not "find the antiderivative
+and substitute the limits".""",
             response_model=TopicPlan,
         )
 
