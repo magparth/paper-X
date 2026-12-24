@@ -54,7 +54,7 @@ plus formulas) and code executes them with physical units attached.
 | Planner | model | Once per topic, lists different question ideas (situation, quantity asked, method) from the syllabus |
 | Author | model | Writes a question to one idea, its solution program, and typical student mistakes |
 | Build | code | Computes the key, the wrong options and the worked solution |
-| Code checks | code | Units, unstated data, ambiguous areas, too few steps for the difficulty, missing figures, duplicates of earlier questions and of the prompt's examples |
+| Code checks | code | Units, unstated data, ambiguous areas, a square root whose negative value gives a second answer (mathematics), too few steps for the difficulty, missing figures, duplicates of earlier questions, of the prompt's examples and of the question's own rejected drafts |
 | Solver A and B | two different models | See only the question text and write their own programs |
 | Topic check | model | Names the topic without being told the intended one |
 | Critic | model | Looks for ambiguity, missing data, contradictions, off-topic content |
@@ -69,6 +69,10 @@ move on to further ideas, and each attempt is also given a shape such as "work b
 has a random seed, stored in its `config.json`, so a run can be repeated exactly. Any topic
 works, but only within physics, mathematics and chemistry, and only for questions with a
 numerical answer.
+
+Standard constants (physics: h, c, m_e, q_e, G; chemistry: N_A, R) may be used by name. When a
+solution uses one without stating it, its value is printed in the question, so the question
+still states every value it needs. A constant the user enters always takes precedence.
 
 A rejected question is replaced by a new one. If any question cannot be verified, **no
 paper is issued**; rerun the same command to continue where it stopped. Before issuing,
@@ -100,8 +104,9 @@ state an accuracy. Known gaps:
 - The default author model often writes questions too simple for "medium". The last
   medium-only test exam was issued with 6 of 6 questions, but needed 44 attempts and two
   reruns; the one before it filled 3 of 6.
-- The critic can miss a second valid answer, for example a common ratio of +2√2 or -2√2
-  when only r^2 = 8 is fixed by the question.
+- A second valid answer is caught by code only when it comes from a square root in a
+  mathematics question (a common ratio of +2√2 or -2√2 when only r^2 = 8 is fixed). Other
+  cases, such as two roots of an equation the question sets up, rely on the critic.
 - Both solvers come from the same model family, so they can share mistakes.
 
 Agreement between independent solutions is strong evidence, not proof. Measure

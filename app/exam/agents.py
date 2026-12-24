@@ -54,11 +54,14 @@ EXAMPLE_STEMS = [
 EXAMPLE_NUMBERS = [{7.0, 230.0, 150.0}, {40.0, 3.0, 2.0}, {7.0, 3.0, -1.0, 2.0}]
 
 SUBJECT_RULES = {
-    "physics": "State the value of every physical constant you use, for example g = 10 m/s^2.",
+    "physics": "State the value of every physical constant you use, for example g = 10 m/s^2. "
+               "h, c, m_e, q_e and G may be used by name without a given; their values are "
+               "printed automatically.",
     "mathematics": "Write a pure mathematics question, not a physics problem. Give exact "
                    "functions or numbers. Units are normally \"\".",
     "chemistry": "Write a calculation question. State every molar mass and physical constant "
-                 "you use. Units look like mol, g, g/mol, L, mol/L.",
+                 "you use; N_A and R may be used by name without a given, their values are "
+                 "printed automatically. Units look like mol, g, g/mol, L, mol/L.",
 }
 
 
@@ -252,7 +255,9 @@ SCOPE: {slot.topic.scope}
 
 In "analysis", go through the points below. Then answer each with true or false:
 - enough_information: every value needed to answer is stated or is zero by the wording.
-- one_interpretation: there is only one reasonable reading of what is asked.
+- one_interpretation: there is only one reasonable reading of what is asked, and only one
+  answer (a square root or a quadratic may allow two signs or two values unless the question
+  rules one out).
 - consistent_and_realistic: no contradictory or physically impossible statements.
 - within_topic: solving it needs the topic above and nothing outside the scope except
   basic algebra.

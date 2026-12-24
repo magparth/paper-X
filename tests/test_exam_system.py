@@ -675,6 +675,29 @@ def test_latex_is_rejected():
 
 # ---- fixes found by hand-checking demo-006 ----------------------------------------
 
+def geometric(stem, ratio="sqrt(third/first)"):
+    return AuthorDraft(
+        idea="x", stem=stem, answer_unit="",
+        givens=[Given(name="first", value=2, unit=""), Given(name="third", value=16, unit="")],
+        steps=[Step(name="r", expression=ratio),
+               Step(name="s5", expression="first*(r**5 - 1)/(r - 1)")])
+
+
+def test_a_square_root_with_two_signs_is_two_answers_in_mathematics():
+    stem = "A geometric sequence starts at 2 and its third term is 16. Find the sum of 5 terms."
+    defects = author_defects(geometric(stem), subject=Subject.MATHEMATICS)
+    assert defects and "Two answers" in defects[0]
+    assert "Two answers" in author_defects(geometric(stem, "(third/first)**(1/2)"),
+                                           subject=Subject.MATHEMATICS)[0]
+    positive = stem.replace("A geometric", "A geometric sequence of positive terms")
+    assert author_defects(geometric(positive), subject=Subject.MATHEMATICS) == []
+    # A physical speed is a magnitude, and a sign that cancels changes nothing.
+    assert author_defects(geometric(stem), subject=Subject.PHYSICS) == []
+    squared = geometric(stem)
+    squared.steps[1] = Step(name="s5", expression="first*r**2")
+    assert author_defects(squared, subject=Subject.MATHEMATICS) == []
+
+
 def test_fractions_in_the_question_count_as_stated_values():
     assert {0.5, 0.75} <= stem_numbers("Half... 1/2 of the tank and a ratio of 3 / 4")
     assert 0.5 not in stem_numbers("A car moves at 3 m/s for 8 s.")
@@ -695,10 +718,34 @@ def test_steps_show_named_units():
     assert "I = V/R = 3 A" in build_item(d, slot()).solution
 
 
+def test_a_value_from_an_earlier_step_is_offered_before_a_multiple_of_the_key():
+    d = AuthorDraft(idea="x", stem="A car at 4 m/s speeds up at 2 m/s^2 for 3 s. Final speed?",
+                    answer_unit="m/s",
+                    givens=[Given(name="u", value=4, unit="m/s"), Given(name="a", value=2, unit="m/s^2"),
+                            Given(name="t", value=3, unit="s")],
+                    steps=[Step(name="gain", expression="a*t"), Step(name="v", expression="u + gain")])
+    assert "6 m/s" in build_item(d, slot()).options  # forgot the starting speed
+
+
 @pytest.mark.parametrize("text", ["square units", "sq. units", "units^2", "unit²", "cubic units"])
 def test_abstract_area_units_are_plain_numbers(text):
     from app.exam.calc import parse_unit
     assert parse_unit(text) == parse_unit("")
+
+
+def test_standard_constants_are_printed_when_the_program_uses_them_undefined():
+    from app.exam.checks import apply_standard_constants
+    photon = AuthorDraft(idea="x", stem="Light of wavelength 500 nm. Find the photon energy.",
+                         answer_unit="J", givens=[Given(name="lam", value=500, unit="nm")],
+                         steps=[Step(name="E", expression="h*c/lam")])
+    fixed = apply_standard_constants(photon, [])
+    assert "h = 6.63e-34 J*s" in fixed.stem and "c = 3e+08 m/s" in fixed.stem
+    assert not ungrounded(fixed.stem, fixed.givens, fixed.steps)
+    assert abs(build_item(fixed, slot()).answer_value - 3.98e-19) < 1e-21
+    # The author's own c (a specific heat) and the user's constants are never replaced.
+    own = photon.model_copy(update={"givens": photon.givens + [Given(name="c", value=4200, unit="J/(kg*K)")]})
+    assert "c = 3e+08" not in apply_standard_constants(own, []).stem
+    assert "h = 6.63" not in apply_standard_constants(photon, [Constant(name="h", value=7e-34, unit="J*s")]).stem
 
 
 @pytest.mark.parametrize("value, shown", [
@@ -716,6 +763,19 @@ def test_a_power_of_ten_written_in_the_unit_moves_into_the_value(unit, scale, re
     from app.exam.calc import split_scale
     found = split_scale(unit)
     assert math.isclose(found[0], scale) and found[1] == rest
+
+
+def test_an_unstated_standard_constant_is_replaced_by_the_printed_one():
+    from app.exam.checks import apply_standard_constants
+    d = AuthorDraft(idea="x", stem="An electron is accelerated through 100 V. Find its speed.",
+                    answer_unit="m/s",
+                    givens=[Given(name="V", value=100, unit="V"),
+                            Given(name="q_e", value=1.602, unit="e-19 C"),
+                            Given(name="m_e", value=9.109e-31, unit="kg")],
+                    steps=[Step(name="v", expression="sqrt(2*q_e*V/m_e)")])
+    fixed = apply_standard_constants(d, [])
+    assert "q_e = 1.6e-19 C" in fixed.stem and "m_e = 9.11e-31 kg" in fixed.stem
+    assert not ungrounded(fixed.stem, fixed.givens, fixed.steps)
 
 
 def test_python_keywords_can_be_used_as_names():

@@ -21,6 +21,7 @@ from app.exam.calc import CalcError, rename_keywords
 from app.exam.checks import (
     POLICY_VERSION,
     apply_constants,
+    apply_standard_constants,
     author_defects,
     build_item,
     copies_numbers,
@@ -251,7 +252,8 @@ class ExamBuilder:
 
     @staticmethod
     def _constants(draft, slot: Slot):
-        return apply_constants(rename_keywords(draft), slot.constants)
+        draft = apply_constants(rename_keywords(draft), slot.constants)
+        return apply_standard_constants(draft, slot.constants, slot.subject)
 
     def _attempt(self, slot: Slot, number: int, feedback: str) -> Attempt:
         started = time.perf_counter()
@@ -273,13 +275,13 @@ class ExamBuilder:
             for repairs_left in (2, 1, 0):
                 try:
                     item = build_item(draft, slot)
-                    defects = author_defects(draft, slot.difficulty)
+                    defects = author_defects(draft, slot.difficulty, slot.subject)
                     break
                 except CalcError as exc:
                     if not repairs_left:
                         raise
                     draft = self._constants(author.repair(draft, str(exc)), slot)
-            copied = duplicate_of(item.stem, taken + self.old_stems + EXAMPLE_STEMS)
+            copied = duplicate_of(item.stem, taken + self.old_stems + EXAMPLE_STEMS + list(tried))
             if copied or copies_numbers(draft, EXAMPLE_NUMBERS):
                 defects.append("Too similar to a question that was already used.")
             if not defects:
@@ -309,7 +311,7 @@ class ExamBuilder:
             record = accepted[slot.slot_id]
             item = build_item(record.draft, slot)
             solvers = [judge_solver(e.solver, e.model, e.draft, item) for e in record.solvers]
-            verdict = decide(author_defects(record.draft, slot.difficulty), solvers,
+            verdict = decide(author_defects(record.draft, slot.difficulty, slot.subject), solvers,
                              slot.topic.name, record.topic_found, record.critic)
             if item != record.item or verdict.decision != Decision.ACCEPT:
                 raise RuntimeError(f"Final audit failed for {slot.slot_id}; no paper issued.")

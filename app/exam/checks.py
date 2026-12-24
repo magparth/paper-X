@@ -13,8 +13,10 @@ from app.exam.calc import (
     integrands_below_zero,
     linked_calculations,
     literals,
+    other_sign_answers,
     parse_unit,
     run_program,
+    split_scale,
     same_value,
     used_names,
     written_name,
@@ -30,10 +32,11 @@ from app.exam.models import (
     Slot,
     SolverDraft,
     SolverEvidence,
+    Subject,
     Verdict,
 )
 
-POLICY_VERSION = "v11-read-values"
+POLICY_VERSION = "v12-two-answers-and-constants"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -113,6 +116,54 @@ def apply_constants(draft: AuthorDraft, constants: list[Constant]) -> AuthorDraf
             "stem": f"{draft.stem.strip()} (Take {value}.)",
             "givens": givens + [Given(**constant.model_dump())],
             "steps": steps,
+        })
+    return draft
+
+
+# Physics questions often need these; the author may use them by name, and the value is then
+# printed in the question, so nothing is assumed. Only names the program leaves undefined.
+STANDARD_CONSTANTS = {
+    Subject.PHYSICS: [
+        Constant(name="h", value=6.63e-34, unit="J*s"),
+        Constant(name="c", value=3.0e8, unit="m/s"),
+        Constant(name="m_e", value=9.11e-31, unit="kg"),
+        Constant(name="q_e", value=1.6e-19, unit="C"),
+        Constant(name="G", value=6.67e-11, unit="N*m^2/kg^2"),
+    ],
+    Subject.CHEMISTRY: [
+        Constant(name="N_A", value=6.02e23, unit="1/mol"),
+        Constant(name="R", value=8.314, unit="J/(mol*K)"),
+    ],
+}
+
+
+def _unit_of(given: Given):
+    try:
+        return 1.0 * parse_unit(split_scale(given.unit)[1])
+    except CalcError:
+        return 1.0 * parse_unit("")
+
+
+def apply_standard_constants(draft: AuthorDraft, taken: list[Constant],
+                             subject: Subject = Subject.PHYSICS) -> AuthorDraft:
+    """Add a standard constant the program uses but never defines (the user's own win)."""
+    own = {c.name for c in taken}
+    for constant in STANDARD_CONSTANTS.get(subject, []):
+        unit = parse_unit(constant.unit)
+        # The author's unstated value of the same quantity (q_e = 1.602e-19 C) is replaced.
+        guessed = [g for g in draft.givens if g.name == constant.name
+                   and ungrounded(draft.stem, [g], [])
+                   and _unit_of(g).is_compatible_with(unit)]
+        draft = draft.model_copy(update={"givens": [g for g in draft.givens if g not in guessed]})
+        defined = {g.name for g in draft.givens} | {s.name for s in draft.steps}
+        if constant.name in own or constant.name in defined:
+            continue
+        if not any(constant.name in used_names(s.expression) for s in draft.steps):
+            continue
+        value = f"{constant.name} = {constant.value:g} {constant.unit}"
+        draft = draft.model_copy(update={
+            "stem": f"{draft.stem.strip()} (Take {value}.)",
+            "givens": draft.givens + [Given(**constant.model_dump())],
         })
     return draft
 
@@ -212,6 +263,11 @@ def _options(draft, names, key, label, in_unit) -> tuple[list[str], int]:
             candidates.append(in_unit(evaluate(wrong.expression, names)))
         except CalcError:
             continue  # An unusable mistake is simply not offered.
+    # Stopping one step early is a real mistake; a bare multiple of the key is a guess.
+    for step in reversed(draft.steps[:-1]):
+        value = names[step.name]
+        if not isinstance(value, Formula) and value.is_compatible_with(parse_unit(label)):
+            candidates.append(in_unit(value))
     whole = show(key) == str(round(key))
     fallbacks = [key * factor for factor in (2, 0.5, 1.5, 0.75, 1.25, 3, 4, 0.6, 0.4)]
     candidates += [v for v in fallbacks if not whole or v == round(v)]
@@ -265,6 +321,24 @@ def area_defects(draft: AuthorDraft) -> list[str]:
     return []
 
 
+_SIGN_STATED = re.compile(
+    r"\b(positive|increasing|non-?negative)\b|greater than (0|zero)\b|>\s*0", re.I)
+
+
+def sign_defects(draft: AuthorDraft, subject: Subject | None) -> list[str]:
+    """A square root also has a negative value; in mathematics that is often a second answer."""
+    if subject != Subject.MATHEMATICS or _SIGN_STATED.search(draft.stem):
+        return []
+    try:
+        others = other_sign_answers(draft.givens, draft.steps)
+    except CalcError:
+        return []
+    if not others:
+        return []
+    return [f"Two answers: the negative square root gives {show(float(others[0].magnitude))} "
+            "as well. State which sign applies, for example that the ratio is positive."]
+
+
 # A minimum only: enough linked steps do not prove that a question is hard.
 MIN_CALCULATIONS = {DifficultyLevel.EASY: 1, DifficultyLevel.MEDIUM: 2, DifficultyLevel.HARD: 3}
 
@@ -277,7 +351,8 @@ def difficulty_defects(draft: AuthorDraft, difficulty: DifficultyLevel) -> list[
             f"{difficulty.value} question needs at least {needed}."]
 
 
-def author_defects(draft: AuthorDraft, difficulty: DifficultyLevel | None = None) -> list[str]:
+def author_defects(draft: AuthorDraft, difficulty: DifficultyLevel | None = None,
+                   subject: Subject | None = None) -> list[str]:
     defects = stem_defects(draft.stem)
     missing = ungrounded(draft.stem, draft.givens, draft.steps)
     if missing:
@@ -285,6 +360,7 @@ def author_defects(draft: AuthorDraft, difficulty: DifficultyLevel | None = None
                        "if it follows from stated values (such as 6*6 outcomes), compute it in a "
                        "step instead of making it a given.")
     defects += area_defects(draft)
+    defects += sign_defects(draft, subject)
     if difficulty is not None:
         defects += difficulty_defects(draft, difficulty)
     return defects

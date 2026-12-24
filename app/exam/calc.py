@@ -439,6 +439,47 @@ def run_program(givens: list[Given], steps: list[Step]) -> dict:
     return names
 
 
+def _is_square_root(tree: ast.expr) -> bool:
+    if isinstance(tree, ast.Call) and isinstance(tree.func, ast.Name):
+        return tree.func.id == "sqrt"
+    if isinstance(tree, ast.BinOp) and isinstance(tree.op, ast.Pow):
+        power = tree.right
+        if isinstance(power, ast.Constant):
+            return power.value == 0.5
+        return (isinstance(power, ast.BinOp) and isinstance(power.op, ast.Div)
+                and all(isinstance(n, ast.Constant) for n in (power.left, power.right))
+                and power.left.value * 2 == power.right.value)
+    return False
+
+
+def other_sign_answers(givens: list[Given], steps: list[Step]) -> list:
+    """The answer again with each square-root step taken negative, where that changes it.
+
+    "r = sqrt(16/2)" also allows r = -2*sqrt(2); if the answer then differs, the question
+    has two answers unless it says which sign applies.
+    """
+    names = run_program(givens, steps)
+    final = names[steps[-1].name]
+    others = []
+    for index, step in enumerate(steps):
+        if isinstance(names[step.name], Formula) or not _is_square_root(_parse(step.expression)):
+            continue
+        trial = dict(names)
+        later_steps = steps[index:]
+        try:
+            for later in later_steps:
+                if isinstance(names[later.name], Formula):
+                    continue
+                value = -names[step.name] if later is step else evaluate(later.expression, trial)
+                trial[later.name] = value
+                trial[written_name(later, givens, steps)] = value
+        except CalcError:
+            continue
+        if not same_value(trial[steps[-1].name], final):
+            others.append(trial[steps[-1].name])
+    return others
+
+
 def rename_keywords(draft):
     """Rename names that are Python keywords: "lambda" (a wavelength) becomes "lambda_".
 
