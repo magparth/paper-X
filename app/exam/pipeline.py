@@ -17,7 +17,7 @@ from app.exam.agents import (
     SolverAgent,
     TopicAgent,
 )
-from app.exam.calc import CalcError
+from app.exam.calc import CalcError, rename_keywords
 from app.exam.checks import (
     POLICY_VERSION,
     apply_constants,
@@ -89,9 +89,10 @@ def verify_item(item: Item, slot: Slot, topics: list[Topic], models,
     for label, model in (("solver_b", models.solver_b), ("solver_a", models.solver_a)):
         try:
             agent = SolverAgent(make_client(model, 0.0, seed))
-            evidence = judge_solver(label, model, agent.solve(item.stem), item)
+            evidence = judge_solver(label, model, rename_keywords(agent.solve(item.stem)), item)
             if evidence.status == "unusable":
-                repaired = agent.repair(item.stem, evidence.draft, evidence.detail)
+                repaired = rename_keywords(
+                    agent.repair(item.stem, evidence.draft, evidence.detail))
                 evidence = judge_solver(label, model, repaired, item)
             solvers.append(evidence)
         except Exception as exc:
@@ -248,6 +249,10 @@ class ExamBuilder:
                 feedback += f' It repeats: "{attempt.copied[:160]}"'
 
 
+    @staticmethod
+    def _constants(draft, slot: Slot):
+        return apply_constants(rename_keywords(draft), slot.constants)
+
     def _attempt(self, slot: Slot, number: int, feedback: str) -> Attempt:
         started = time.perf_counter()
         index = self.slots.index(slot)
@@ -264,8 +269,7 @@ class ExamBuilder:
                      topic_slot, topic_slots, number)
         try:
             author = AuthorAgent(self.make_client(self.config.models.author, 0.8, seed))
-            draft = apply_constants(
-                author.write(slot, taken, feedback, plan, tried), slot.constants)
+            draft = self._constants(author.write(slot, taken, feedback, plan, tried), slot)
             for repairs_left in (2, 1, 0):
                 try:
                     item = build_item(draft, slot)
@@ -274,7 +278,7 @@ class ExamBuilder:
                 except CalcError as exc:
                     if not repairs_left:
                         raise
-                    draft = apply_constants(author.repair(draft, str(exc)), slot.constants)
+                    draft = self._constants(author.repair(draft, str(exc)), slot)
             copied = duplicate_of(item.stem, taken + self.old_stems + EXAMPLE_STEMS)
             if copied or copies_numbers(draft, EXAMPLE_NUMBERS):
                 defects.append("Too similar to a question that was already used.")

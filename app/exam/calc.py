@@ -7,7 +7,9 @@ whitelist; nothing is passed to ``eval``.
 """
 
 import ast
+import keyword
 import math
+import re
 from typing import Callable
 
 import mpmath
@@ -38,6 +40,7 @@ class Formula:
 
     def __init__(self, tree: ast.expr):
         self.tree = tree
+        self.busy = False  # being evaluated, to detect circular steps
 
 
 class Given(BaseModel):
@@ -59,9 +62,13 @@ _UNIT_CHARS = {
 }
 
 
+# "square units" or "units^2" in a mathematics answer is a plain number, not micro-nits.
+_ABSTRACT_UNITS = re.compile(r"(square|sq\.?|cubic)?\s*units?\s*(\^\s*[23]|²|³)?", re.I)
+
+
 def parse_unit(text: str) -> pint.Unit:
     cleaned = text.strip()
-    if cleaned.lower() in _NO_UNIT:
+    if cleaned.lower() in _NO_UNIT or _ABSTRACT_UNITS.fullmatch(cleaned):
         return ureg.dimensionless
     for old, new in _UNIT_CHARS.items():
         cleaned = cleaned.replace(old, new)
@@ -71,7 +78,22 @@ def parse_unit(text: str) -> pint.Unit:
         Quantity(1.0, unit) * 2
         return unit
     except Exception as exc:
-        raise CalcError(f"unusable unit '{text}'") from exc
+        hint = (" Put powers of ten in the value (6.63e-34), not in the unit."
+                if re.search(r"\d", text) else "")
+        raise CalcError(f"unusable unit '{text}'.{hint}") from exc
+
+
+# Models write 9.11 with unit "e-31 kg" or "10^-31 kg" for 9.11e-31 kg. The power of ten is
+# unambiguous, so it is moved into the value.
+_SCALE = re.compile(r"^\s*(?:[x×*]\s*)?(?:10\s*\^\s*\(?\s*([+\-−]?\d+)\s*\)?|[eE]([+\-−]?\d+))(?=\s|$|[·*/])\s*[·*]?\s*")
+
+
+def split_scale(unit: str) -> tuple[float, str]:
+    match = _SCALE.match(unit)
+    if not match:
+        return 1.0, unit
+    exponent = int((match[1] or match[2]).replace("−", "-"))
+    return 10.0 ** exponent, unit[match.end():]
 
 
 def _plain(value) -> float:
@@ -186,7 +208,16 @@ def _walk(node: ast.AST, names: dict):
     if isinstance(node, ast.Name):
         if node.id in names:
             value = names[node.id]
-            return _walk(value.tree, names) if isinstance(value, Formula) else value
+            if not isinstance(value, Formula):
+                return value
+            if value.busy:  # f uses g, which uses f again
+                raise CalcError(f"steps refer to each other in a circle through '{node.id}'; "
+                                "compute each step only from givens and earlier steps")
+            value.busy = True
+            try:
+                return _walk(value.tree, names)
+            finally:
+                value.busy = False
         if node.id in _CONSTANTS:
             return Quantity(_CONSTANTS[node.id])
         raise UnknownName(f"unknown name '{node.id}'")
@@ -217,8 +248,23 @@ def _walk(node: ast.AST, names: dict):
             return _bound_call(name, node.args, names)
         if name in _FUNCTIONS:
             return _FUNCTIONS[name](*(_walk(arg, names) for arg in node.args))
-        raise CalcError(f"unsupported function '{name}'")
-    raise CalcError(f"unsupported syntax '{type(node).__name__}'")
+        known = ", ".join(sorted(_FUNCTIONS) + sorted(_BOUND_FUNCTIONS))
+        raise CalcError(f"unsupported function '{name}'. Only these exist: {known}. Integrate "
+                        "with integral(f, x, a, b). Never call a function you named yourself, "
+                        "such as f(2); write its expression instead")
+    raise CalcError(_SYNTAX_HELP.get(type(node).__name__,
+                                     f"unsupported syntax '{type(node).__name__}'"))
+
+
+# The repair prompt shows these, so each says what to write instead.
+_SYNTAX_HELP = {
+    "Call": "unsupported call: use the listed functions by name with plain arguments only, "
+            "e.g. integral(3*x**2, x, 0, 2)",
+    "Compare": "comparisons such as == or < cannot be computed; to solve an equation use "
+               "root(f, x, lo, hi) with f written so that f = 0",
+    "Subscript": "indexing such as roots[0] is not allowed; each step has one value, so find "
+                 "each root with its own root(f, x, lo, hi) over an interval holding only it",
+}
 
 
 def _fits(body: ast.expr, names: dict, variable: str, value) -> bool:
@@ -373,7 +419,8 @@ def run_program(givens: list[Given], steps: list[Step]) -> dict:
         _claim(given.name, names)
         if not math.isfinite(given.value):
             raise CalcError(f"given '{given.name}' is not finite")
-        names[given.name] = Quantity(given.value, parse_unit(given.unit))
+        scale, unit = split_scale(given.unit)
+        names[given.name] = Quantity(given.value * scale, parse_unit(unit))
     for step in steps:
         _claim(step.name, names)
         try:
@@ -390,6 +437,32 @@ def run_program(givens: list[Given], steps: list[Step]) -> dict:
             _claim(written, names)
             names[written] = names[step.name]
     return names
+
+
+def rename_keywords(draft):
+    """Rename names that are Python keywords: "lambda" (a wavelength) becomes "lambda_".
+
+    Expressions are parsed as Python, where such names are syntax errors.
+    """
+    names = {g.name for g in draft.givens} | {s.name for s in draft.steps}
+    bad = sorted(n for n in names if keyword.iskeyword(n))
+    if not bad:
+        return draft
+
+    def fix(text: str) -> str:
+        for name in bad:
+            text = re.sub(rf"\b{name}\b", f"{name}_", text)
+        return text
+
+    update = {
+        "givens": [g.model_copy(update={"name": fix(g.name)}) for g in draft.givens],
+        "steps": [s.model_copy(update={"name": fix(s.name), "expression": fix(s.expression)})
+                  for s in draft.steps],
+    }
+    if hasattr(draft, "wrong_approaches"):
+        update["wrong_approaches"] = [w.model_copy(update={"expression": fix(w.expression)})
+                                      for w in draft.wrong_approaches]
+    return draft.model_copy(update=update)
 
 
 def same_value(a, b, tolerance: float = RELATIVE_TOLERANCE) -> bool:

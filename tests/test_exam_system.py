@@ -1,3 +1,4 @@
+import math
 import json
 
 import pytest
@@ -670,3 +671,72 @@ def test_unfinished_exam_keeps_its_verified_questions(tmp_path):
 def test_latex_is_rejected():
     assert author_defects(draft(stem=STEM + " Use $a$."))
     assert author_defects(draft(stem=STEM + " Use \\frac{1}{2}."))
+
+
+# ---- fixes found by hand-checking demo-006 ----------------------------------------
+
+def test_fractions_in_the_question_count_as_stated_values():
+    assert {0.5, 0.75} <= stem_numbers("Half... 1/2 of the tank and a ratio of 3 / 4")
+    assert 0.5 not in stem_numbers("A car moves at 3 m/s for 8 s.")
+    assert {0.5, 1 / 6} <= stem_numbers("A fair coin is tossed and a fair die is rolled.")
+    assert {36, 52, 13} <= stem_numbers("Two dice are rolled and a card drawn from a deck of 52 cards.")
+    assert 13 in stem_numbers("Three cards are drawn from a standard 52-card deck.")
+    assert 13 not in stem_numbers("A deck chair costs 40 rupees.")
+    stem = "A bag holds 3 red and 1 blue ball; 1/4 of the balls are blue. Find the blue count."
+    assert not ungrounded(stem, [Given(name="share", value=0.25, unit="")], [])
+    assert ungrounded(stem.replace("1/4", "a quarter of"), [Given(name="p", value=0.2, unit="")], [])
+
+
+def test_steps_show_named_units():
+    d = AuthorDraft(idea="x", stem="A 12 V battery drives 4 ohm. Find the power.",
+                    answer_unit="W",
+                    givens=[Given(name="V", value=12, unit="V"), Given(name="R", value=4, unit="ohm")],
+                    steps=[Step(name="I", expression="V/R"), Step(name="P", expression="V*I")])
+    assert "I = V/R = 3 A" in build_item(d, slot()).solution
+
+
+@pytest.mark.parametrize("text", ["square units", "sq. units", "units^2", "unit²", "cubic units"])
+def test_abstract_area_units_are_plain_numbers(text):
+    from app.exam.calc import parse_unit
+    assert parse_unit(text) == parse_unit("")
+
+
+@pytest.mark.parametrize("value, shown", [
+    (3.978e-19, "3.98 × 10^-19"), (5e-7, "5.00 × 10^-7"), (0, "0"), (3.0000000001, "3"),
+    (96, "96"), (0.5, "0.500"), (1234567, "1.23 × 10^6")])
+def test_tiny_values_are_not_shown_as_zero(value, shown):
+    from app.exam.checks import show
+    assert show(value) == shown
+
+
+@pytest.mark.parametrize("unit, scale, rest", [
+    ("e-31 kg", 1e-31, "kg"), ("10^-34 J*s", 1e-34, "J*s"), ("× 10^8 m/s", 1e8, "m/s"),
+    ("e-24 kg·m/s", 1e-24, "kg·m/s"), ("kg", 1.0, "kg"), ("eV", 1.0, "eV")])
+def test_a_power_of_ten_written_in_the_unit_moves_into_the_value(unit, scale, rest):
+    from app.exam.calc import split_scale
+    found = split_scale(unit)
+    assert math.isclose(found[0], scale) and found[1] == rest
+
+
+def test_python_keywords_can_be_used_as_names():
+    from app.exam.calc import rename_keywords
+    d = AuthorDraft(idea="x", stem="Light of wavelength 500 nm has 60 % yield. Find 1/lambda.",
+                    answer_unit="1/m",
+                    givens=[Given(name="lambda", value=500, unit="nm"),
+                            Given(name="yield", value=60, unit="")],
+                    steps=[Step(name="k", expression="yield / 60 / lambda")],
+                    wrong_approaches=[{"mistake": "m", "expression": "lambda"}])
+    fixed = rename_keywords(d)
+    assert [g.name for g in fixed.givens] == ["lambda_", "yield_"]
+    assert fixed.steps[0].expression == "yield_ / 60 / lambda_"
+    assert build_item(fixed, slot("numerical")).answer == "2.00 × 10^6 1/m"
+
+
+def test_circular_steps_are_reported_clearly():
+    from app.exam.calc import run_program
+    givens = [Given(name="m", value=2, unit="kg"), Given(name="M", value=3, unit="kg"),
+              Given(name="u", value=1.5, unit="m/s")]
+    steps = [Step(name="vcm", expression="(m * v1) / (m + M)"),
+             Step(name="v1", expression="2 * vcm - u"), Step(name="v2", expression="2 * vcm - v1")]
+    with pytest.raises(CalcError, match="circle"):
+        run_program(givens, steps)

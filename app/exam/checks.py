@@ -33,7 +33,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v10-topic-plans"
+POLICY_VERSION = "v11-read-values"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -47,6 +47,17 @@ _NUMBER = re.compile(
     r"(?<![\d.])(\d[\d,]*\.?\d*|\.\d+)"
     r"(?:[eE]([+-]?\d+)|\s*(?:×|x|\*|\\times)\s*10\s*\^?\s*\{?([+\-−]?\d+)\}?)?")
 
+# "1/2 of the tank" or "a ratio of 3 / 4" states 0.5 or 0.75; "m/s" has no digits around "/".
+_FRACTION = re.compile(r"(?<![\d.])(\d+)\s*/\s*(\d+)(?![\d.])")
+
+# Values a phrase states by convention: a fair coin lands heads with probability 1/2.
+_IMPLIED = {
+    r"\bcoins?\b": {0.5, 2.0},
+    r"\b(die|dice)\b": {6.0, 1 / 6},
+    r"\b(two|pair of) dice\b": {36.0},
+    r"(?s)(?=.*\b(deck|pack)\b)(?=.*\bcards?\b)|\b52-card\b": {52.0, 4.0, 13.0, 26.0, 12.0},
+}
+
 
 def stem_numbers(stem: str) -> set[float]:
     text = stem.translate(_SUPERSCRIPT)
@@ -58,6 +69,12 @@ def stem_numbers(stem: str) -> set[float]:
         exponent = int((exponent_e or exponent_ten or "0").replace("−", "-"))
         if exponent and abs(exponent) < 100:
             found.add(base * 10.0**exponent)
+    for pattern, values in _IMPLIED.items():
+        if re.search(pattern, text, re.I):
+            found |= values
+    for top, bottom in _FRACTION.findall(text):
+        if float(bottom):
+            found.add(float(top) / float(bottom))
     return found
 
 
@@ -104,7 +121,9 @@ def apply_constants(draft: AuthorDraft, constants: list[Constant]) -> AuthorDraf
 
 def show(value: float) -> str:
     """Whole numbers exactly, everything else to three significant figures."""
-    if abs(value - round(value)) < 1e-9 * max(1, abs(value)) and abs(value) < 1e6:
+    # Relative, so 4e-19 J is not taken for the whole number 0.
+    whole = value == 0 or (round(value) != 0 and abs(value - round(value)) < 1e-9 * abs(value))
+    if whole and abs(value) < 1e6:
         return str(round(value))
     if 1e-3 <= abs(value) < 1e6:
         rounded = float(f"{value:.3g}")
@@ -112,6 +131,23 @@ def show(value: float) -> str:
         return f"{rounded:.{digits}f}"
     mantissa, exponent = f"{value:.2e}".split("e")
     return f"{mantissa} × 10^{int(exponent)}"
+
+
+# A step's unit is shown by name when it has one: "V/ohm" is printed as "A".
+_NAMED_UNITS = ["A", "V", "W", "ohm", "N", "J", "Pa", "C"]
+
+
+def _named(quantity):
+    units = dict(quantity.unit_items())
+    if len(units) < 2:
+        return quantity
+    for name in _NAMED_UNITS:
+        if name == "J" and {"newton", "meter"} <= set(units):
+            continue  # N*m may be a torque, not an energy
+        unit = parse_unit(name)
+        if quantity.is_compatible_with(unit):
+            return quantity.to(unit)
+    return quantity
 
 
 def _with_unit(value: float, unit: str) -> str:
@@ -153,6 +189,7 @@ def build_item(draft: AuthorDraft, slot: Slot) -> Item:
         if step is final:
             result = _with_unit(key, label)
         else:
+            quantity = _named(quantity)
             symbol = "" if quantity.unitless else f"{quantity.units:~P}"
             result = _with_unit(float(quantity.magnitude), symbol)
         formula = step.expression.split("=")[-1].strip()
@@ -242,8 +279,11 @@ def difficulty_defects(draft: AuthorDraft, difficulty: DifficultyLevel) -> list[
 
 def author_defects(draft: AuthorDraft, difficulty: DifficultyLevel | None = None) -> list[str]:
     defects = stem_defects(draft.stem)
-    defects += [f"The question does not state: {p}"
-                for p in ungrounded(draft.stem, draft.givens, draft.steps)]
+    missing = ungrounded(draft.stem, draft.givens, draft.steps)
+    if missing:
+        defects.append("The question does not state: " + "; ".join(missing) + ". State it, or "
+                       "if it follows from stated values (such as 6*6 outcomes), compute it in a "
+                       "step instead of making it a given.")
     defects += area_defects(draft)
     if difficulty is not None:
         defects += difficulty_defects(draft, difficulty)
