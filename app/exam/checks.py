@@ -4,8 +4,10 @@ import math
 import re
 
 from app.exam.calc import (
+    CELSIUS,
     CalcError,
     Formula,
+    Quantity,
     Given,
     Step,
     called_functions,
@@ -36,7 +38,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v15-alternate-ideas"
+POLICY_VERSION = "v17-units-binomial-difficulty"
 
 # ---- is every number the program uses actually stated? ---------------------
 
@@ -81,15 +83,105 @@ def stem_numbers(stem: str) -> set[float]:
     return found
 
 
-def ungrounded(stem: str, givens: list[Given], steps: list[Step]) -> list[str]:
-    """Data a program relies on that the question never states (e.g. assuming g)."""
-    stated = stem_numbers(stem)
+_UNIT_AFTER = re.compile(r"\s*([A-Za-zµμΩÅ°%][^\s,;:]*)")
 
-    def is_stated(value: float) -> bool:
-        return value == 0 or any(math.isclose(abs(value), s, rel_tol=1e-6) for s in stated)
+
+def _si(value: float, unit) -> tuple[float, str]:
+    """A value in SI, with its dimension, so 10 kg never stands in for 10 m/s^2."""
+    quantity = Quantity(value, unit).to_base_units()
+    return abs(float(quantity.magnitude)), str(quantity.dimensionality)
+
+
+# English words that pint also reads as units ("in" is an inch, "at" an atmosphere).
+_NOT_UNITS = {"a", "an", "at", "in", "of", "on", "or", "to", "by", "is", "as", "it", "and", "for",
+              "from", "per", "each", "with", "the", "times", "more", "less", "out",
+              # single-letter variables: "2t + 3" is not 2 tonnes
+              "t", "x", "y", "z", "n", "k", "r", "p", "q", "u", "v", "i", "j", "e"}
+
+
+def _unit_word(word: str) -> str:
+    """'J/(mol*K).)' -> 'J/(mol*K)': drop end punctuation and unmatched brackets."""
+    while word and (word[-1] in ".,;:" or (word[-1] == ")" and word.count(")") > word.count("("))):
+        word = word[:-1]
+    return word
+
+
+def _stated_with_units(stem: str) -> list[tuple[tuple[int, int], tuple[float, str]]]:
+    """Each number written with a unit: its place in the text and its SI value and dimension.
+
+    "6400 km" is 6.4e6 [length]; "25 °C" is 298.15 [temperature], kept apart from a bare
+    25 K. A word that is not a unit ("5 students") gives no entry.
+    """
+    text = stem.translate(_SUPERSCRIPT)
+    found = []
+    for match in _NUMBER.finditer(text):
+        digits, exponent_e, exponent_ten = match.groups()
+        exponent = int((exponent_e or exponent_ten or "0").replace("−", "-"))
+        value = float(digits.replace(",", "")) * 10.0 ** (exponent if abs(exponent) < 100 else 0)
+        after = text[match.end():]
+        if re.match(rf"\s*{CELSIUS}", after):
+            for kelvin in (value + 273.15, value + 273.0):
+                found.append((match.span(), _si(kelvin, parse_unit("K"))))
+            found.append((match.span(), (abs(value), "celsius")))
+            continue
+        unit = _UNIT_AFTER.match(after)
+        if not unit or re.split(r"[\^*/·]", _unit_word(unit.group(1)))[0].lower() in _NOT_UNITS:
+            continue
+        word = _unit_word(unit.group(1))
+        per = re.match(r"\s+per\s+([A-Za-z]+)", after[unit.end():])
+        for written in ([f"{word}/{per.group(1)}"] if per else []) + [word]:
+            try:
+                found.append((match.span(), _si(value, parse_unit(written))))
+                break
+            except Exception:
+                continue
+    return found
+
+
+def stem_quantities(stem: str) -> set[tuple[float, str]]:
+    """Stated values with their units, in SI: "6400 km" states 6.4e6 m, "25 °C" 298.15 K."""
+    return {quantity for _, quantity in _stated_with_units(stem)}
+
+
+def _in_si(given: Given) -> tuple[float, str] | None:
+    try:
+        scale, unit = split_scale(given.unit)
+        return _si(given.value * scale, parse_unit(unit))
+    except Exception:
+        return None
+
+
+def ungrounded(stem: str, givens: list[Given], steps: list[Step]) -> list[str]:
+    """Data a program relies on that the question never states (e.g. assuming g).
+
+    A given with a unit must match a number written with that kind of unit, or a bare
+    number: "10 kg" does not state g = 10 m/s^2, and "25 °C" does not state 25 K.
+    """
+    text = stem.translate(_SUPERSCRIPT)
+    stated = stem_numbers(stem)
+    with_units = _stated_with_units(stem)
+
+    def is_stated(value: float, among=stated) -> bool:
+        return value == 0 or any(math.isclose(abs(value), s, rel_tol=1e-6) for s in among)
+
+    def given_stated(g: Given) -> bool:
+        si = _in_si(g)
+        if si is None or si[1] == "dimensionless":
+            return is_stated(g.value)
+        if any(dimension == si[1] and math.isclose(si[0], value, rel_tol=1e-6)
+               for _, (value, dimension) in with_units):
+            return True
+        # A bare number may stand for it, but not one already written with another unit.
+        other = {span for span, (_, dimension) in with_units if dimension != si[1]}
+        other -= {span for span, (_, dimension) in with_units if dimension == si[1]}
+        other |= {span for span, (_, dimension) in with_units if dimension == "celsius"}
+        bare = text
+        for begin, end in sorted(other, reverse=True):
+            bare = bare[:begin] + " " * (end - begin) + bare[end:]
+        return is_stated(g.value, stem_numbers(bare))
 
     problems = [f"{g.name} = {g.value:g} {g.unit}".strip() for g in givens
-                if not is_stated(g.value)]
+                if not given_stated(g)]
     for step in steps:
         for value in literals(step.expression):
             # Whole numbers and halves are formula coefficients; 9.8 is data.
@@ -348,11 +440,15 @@ def sign_defects(draft: AuthorDraft, subject: Subject | None) -> list[str]:
 
 
 # A minimum only: enough linked steps do not prove that a question is hard.
+# How many linked calculations the planner and author aim for ...
 MIN_CALCULATIONS = {DifficultyLevel.EASY: 1, DifficultyLevel.MEDIUM: 2, DifficultyLevel.HARD: 3}
+# ... and how many a draft needs to be accepted. A hard draft with two real steps still passes:
+# rejecting it cost more questions than it protected (Colab final run, December 2026).
+ACCEPT_CALCULATIONS = {DifficultyLevel.EASY: 1, DifficultyLevel.MEDIUM: 2, DifficultyLevel.HARD: 2}
 
 
 def difficulty_defects(draft: AuthorDraft, difficulty: DifficultyLevel) -> list[str]:
-    count, needed = linked_calculations(draft.givens, draft.steps), MIN_CALCULATIONS[difficulty]
+    count, needed = linked_calculations(draft.givens, draft.steps), ACCEPT_CALCULATIONS[difficulty]
     if count >= needed:
         return []
     return [f"Too simple: the solution has {count} linked calculation(s), but a "

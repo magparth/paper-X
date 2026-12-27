@@ -66,10 +66,41 @@ _UNIT_CHARS = {
 _ABSTRACT_UNITS = re.compile(r"(square|sq\.?|cubic)?\s*units?\s*(\^\s*[23]|²|³)?", re.I)
 
 
+# Spellings common in Indian textbooks that pint reads wrongly ("kmph" as kilo-miles per hour,
+# "AU" as absorbance) or not at all. Whole unit strings only.
+_UNIT_ALIASES = {
+    "kmph": "km/h", "kmh": "km/h", "kmhr": "km/h", "au": "astronomical_unit",
+    "light year": "light_year", "light years": "light_year", "torr": "torr",
+    "mm hg": "mmHg", "rev/min": "rpm", "molal": "mol/kg",
+    "kg": "kg", "km": "km", "kj": "kJ", "kj/mol": "kJ/mol", "kw": "kW",
+    "%w/w": "%", "% w/w": "%", "mol%": "%", "mol %": "%",
+}
+CELSIUS = r"(?:°\s*C|℃|deg\s*C|degrees?\s*C(?:elsius)?|Celsius)\b"
+CELSIUS_HINT = ("Celsius cannot be computed (25 °C could be a temperature or a change). Write "
+                "temperatures in K: 25 °C is 298.15 K, and a change of 10 °C is a change of 10 K.")
+
+
+def _per_degree(text: str) -> str:
+    """In 'J/(g °C)' a degree is always a temperature step, so it becomes delta_degC."""
+    step = "\x00"  # a placeholder: "delta_degC" itself contains "degC"
+    text = re.sub(rf"/\s*([A-Za-z]+)\s*[·*.]?\s*{CELSIUS}", rf"/(\1*{step})", text)
+    text = re.sub(rf"([A-Za-z0-9)])\s*[·*.]?\s*{CELSIUS}", rf"\1*{step}", text)
+    return re.sub(CELSIUS, step, text).replace(step, "delta_degC")
+
+
 def parse_unit(text: str) -> pint.Unit:
     cleaned = text.strip()
     if cleaned.lower() in _NO_UNIT or _ABSTRACT_UNITS.fullmatch(cleaned):
         return ureg.dimensionless
+    alias = _UNIT_ALIASES.get(re.sub(r"\s+", " ", cleaned.lower()))
+    if alias:
+        cleaned = alias
+    if re.search(CELSIUS, cleaned) or re.fullmatch(r"°\s*F|degF|Fahrenheit", cleaned):
+        if re.fullmatch(rf"\s*{CELSIUS}\s*|°\s*F|degF|Fahrenheit", cleaned):
+            raise CalcError(f"unusable unit '{text}'. {CELSIUS_HINT}")
+        cleaned = _per_degree(cleaned)
+    cleaned = re.sub(r"\bNm\b", "N*m", cleaned)
+    cleaned = re.sub(r"(?<=[A-Za-z])-(\d)\b", r"^-\1", cleaned)  # "s-1" is s^-1
     for old, new in _UNIT_CHARS.items():
         cleaned = cleaned.replace(old, new)
     try:
@@ -114,6 +145,27 @@ def _pure(function: Callable) -> Callable:
     return lambda *args: Quantity(float(function(*(_plain(a) for a in args))))
 
 
+def _log(function: Callable) -> Callable:
+    """A concentration enters a logarithm in mol/L, as in pH = -log10(c)."""
+    def log(x):
+        if isinstance(x, Quantity) and x.dimensionality == ureg("mol/L").dimensionality:
+            return Quantity(float(function(float(x.to("mol/L").magnitude))))
+        try:
+            return Quantity(float(function(_plain(x))))
+        except UnitMismatch as exc:
+            hint = ""
+            if "[substance]" in str(getattr(x, "dimensionality", "")):
+                hint = (". Give equilibrium constants units so concentrations come out in "
+                        "mol/L: Ka and Kb in mol/L, Kw in mol^2/L^2")
+            raise UnitMismatch(f"{exc}{hint}") from exc
+    return log
+
+
+def _ambiguous_log(*args):
+    raise CalcError("'log' is ambiguous: write log10 for base 10 (pH = -log10(c)) or ln for the "
+                    "natural logarithm")
+
+
 def _angle(function: Callable) -> Callable:
     return lambda x: Quantity(function(_plain(x)), "radian")
 
@@ -132,10 +184,10 @@ _FUNCTIONS: dict[str, Callable] = {
     "acos": _angle(math.acos),
     "atan": _angle(math.atan),
     "exp": _pure(math.exp),
-    "ln": _pure(math.log),
-    "log": _pure(math.log),
-    "log10": _pure(math.log10),
-    "log2": _pure(math.log2),
+    "ln": _log(math.log),
+    "log": _ambiguous_log,
+    "log10": _log(math.log10),
+    "log2": _log(math.log2),
     "floor": _pure(math.floor),
     "ceil": _pure(math.ceil),
     "factorial": lambda n: Quantity(float(math.factorial(_whole(n)))),
@@ -307,7 +359,7 @@ def _variable_unit(body: ast.expr, names: dict, variable: str, limits: list):
     return next(iter(found.values()))
 
 
-def _curve(body: ast.expr, names: dict, variable: str, limits: list):
+def _curve(body: ast.expr, names: dict, variable: str, limits: list, whole: bool = False):
     """f(x) as plain floats, with the units of x, f(x) and the limits as plain floats."""
     unit = _variable_unit(body, names, variable, limits)
     magnitudes = [limit.to(unit).magnitude if not limit.unitless else limit.magnitude
@@ -317,7 +369,18 @@ def _curve(body: ast.expr, names: dict, variable: str, limits: list):
         return _walk(body, {**names, variable: Quantity(float(x), unit)})
 
     middle = sum(magnitudes) / len(magnitudes)
-    sample = value(middle) if middle else value(magnitudes[-1] or 1.0)
+    if whole:  # comb() needs a whole number; try a few until one is defined
+        sample = None
+        for n in range(math.floor(magnitudes[-1]), math.ceil(magnitudes[0]) - 1, -1):
+            try:
+                sample = value(n)
+                break
+            except CalcError:
+                continue
+        if sample is None:
+            raise CalcError("root() could not evaluate f at any whole number in the interval")
+    else:
+        sample = value(middle) if middle else value(magnitudes[-1] or 1.0)
     out = ureg.dimensionless if sample.unitless else sample.units
 
     def f(x):
@@ -339,7 +402,11 @@ def _bound_call(name: str, args: list[ast.expr], names: dict):
     limits = [_walk(arg, names) for arg in args[2:]]
     if name == "total" and not all(limit.unitless for limit in limits):
         raise UnitMismatch("total() counts whole numbers, so its limits have no units")
-    f, unit, out, limits = _curve(body, names, variable, limits)
+    whole = name == "root" and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                                   and n.func.id in _WHOLE_FUNCTIONS for n in ast.walk(body))
+    f, unit, out, limits = _curve(body, names, variable, limits, whole)
+    if whole:
+        return Quantity(_whole_root(f, *limits), unit)
     if name == "derivative":
         at = limits[0]
         h = 1e-3 * max(1.0, abs(at))  # five-point stencil
@@ -353,6 +420,29 @@ def _bound_call(name: str, args: list[ast.expr], names: dict):
             raise CalcError("total() needs whole limits spanning at most 10000")
         return Quantity(sum(f(k) for k in range(int(low), int(high) + 1)), out)
     return Quantity(_single_root(f, low, high), unit)
+
+
+# comb(n, 3) only exists for whole n, so root() over it searches whole numbers.
+_WHOLE_FUNCTIONS = {"comb", "perm", "factorial"}
+
+
+def _whole_root(f: Callable, low: float, high: float) -> float:
+    """The one whole n in [lo, hi] with f(n) = 0, e.g. root(comb(n, 3) - 10, n, 0, 50) = 5."""
+    if not low < high or high - low > 10_000:
+        raise CalcError("root() needs lo < hi, at most 10000 apart")
+    found = []
+    for n in range(math.ceil(low), math.floor(high) + 1):
+        try:
+            value = f(n)
+        except CalcError:
+            continue  # e.g. factorial(n - 5) with n below 5 is not defined here
+        if abs(value) <= 1e-9:
+            found.append(n)
+    if len(found) != 1:
+        raise CalcError(f"root() found {len(found)} whole-number roots in the interval, expected 1"
+                        + (": no whole n fits, so the stated values are inconsistent"
+                           if not found else ""))
+    return float(found[0])
 
 
 def _single_root(f: Callable, low: float, high: float) -> float:
@@ -390,7 +480,10 @@ def evaluate(expression: str, names: dict):
     except CalcError:
         raise
     except pint.DimensionalityError as exc:
-        raise CalcError(f"inconsistent units in '{expression}': {exc}") from exc
+        hint = ""
+        if "coulomb" in str(exc) and ("kelvin" in str(exc) or "temperature" in str(exc)):
+            hint = f" ('C' means coulomb.) {CELSIUS_HINT}"
+        raise CalcError(f"inconsistent units in '{expression}': {exc}{hint}") from exc
     except Exception as exc:
         raise CalcError(f"cannot evaluate '{expression}': {exc}") from exc
 
@@ -549,11 +642,16 @@ def _values_used(tree: ast.expr) -> set[str]:
 
 
 def _is_calculation(expression: str) -> bool:
-    """False for a bare value, a copy, or one quantity merely rescaled, squared or rooted."""
+    """False for a bare value, a copy, or one quantity merely rescaled or squared.
+
+    A function applied to a quantity counts: ln(2) / t_half, sqrt(v), comb(n, 3).
+    """
     tree = _parse(expression)
     nodes = list(ast.walk(tree))
     names = _values_used(tree) - _UNCLAIMABLE
     if called_functions(expression) & set(_BOUND_FUNCTIONS) or len(names) > 1:
+        return True
+    if names and called_functions(expression):
         return True
     return bool(names) and any(isinstance(n, (ast.Add, ast.Sub)) for n in nodes)
 

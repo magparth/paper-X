@@ -76,6 +76,18 @@ Standard constants (physics: h, c, m_e, q_e, G; chemistry: N_A, R) may be used b
 solution uses one without stating it, its value is printed in the question, so the question
 still states every value it needs. A constant the user enters always takes precedence.
 
+Units are read as textbooks write them (km/h or kmph, s-1, Torr, J/g°C). A value stated in
+another unit still counts as stated: "6400 km" states 6.4e6 m, and "25 °C" states 298.15 K.
+The unit must match as well as the number: "10 kg" does not state g = 10 m/s^2, so g is then
+printed in the question.
+A bare °C is refused, because it could be a temperature or a change; the error tells the model
+to use K. A concentration enters a logarithm in mol/L (pH = -log10(c)), and a plain "log" is
+refused as ambiguous: ln or log10 must be written.
+
+`root(f, n, lo, hi)` searches whole numbers when f uses comb, perm or factorial, so "the
+coefficient of x^3 in (1 + x)^n is 10; find n" is written `root(comb(n, 3) - 10, n, 0, 50)`.
+If no whole n fits, the question is refused as inconsistent.
+
 A rejected question is replaced by a new one. If any question cannot be verified, **no
 paper is issued**; rerun the same command to continue where it stopped. Before issuing,
 every key and verdict is recomputed from the stored record.
@@ -100,8 +112,11 @@ by hand (by the developer, not an independent expert): all 28 keys were correct,
 questions had other flaws (one off topic, two ambiguous). That sample is far too small to
 state an accuracy. Known gaps:
 
-- Difficulty is checked only as a minimum number of linked calculations (easy 1, medium 2,
-  hard 3). That rules out trivial questions but does not prove a question is hard.
+- Difficulty is checked only as a minimum number of linked calculations. The author is asked
+  for easy 1, medium 2, hard 3, and a draft is accepted with easy 1, medium 2, hard 2. A step
+  counts if it combines quantities or applies a function to one (ln(2) / t_half counts;
+  merely rescaling or squaring one quantity does not). That rules out trivial questions but
+  does not prove a question is hard.
 - Student level is requested from the author model but not verified.
 - The default author model often writes questions too simple for "medium", or programs it
   cannot run. The last 3 physics + 3 mathematics medium test filled 5 of 6 in 31 minutes

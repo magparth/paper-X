@@ -17,7 +17,10 @@ PROGRAM_RULES = """
 HOW TO WRITE THE SOLUTION PROGRAM
 A computer executes it, so never calculate results yourself.
 - givens: each number stated in the question, with a short name, value and unit.
-  Units look like: m, s, m/s, m/s^2, kg, N, J, W, V, A, ohm, degree. Use "" for pure numbers.
+  Units look like: m, s, m/s, m/s^2, kg, N, J, W, V, A, ohm, degree, K, mol, L, mol/L, atm,
+  Pa, kJ/mol, J/(g*K), eV, km/h. Use "" for pure numbers.
+- Temperatures in K, never °C: 25 °C is 298.15 K; a change of 10 °C is a change of 10 K.
+- Concentrations in mol/L. Give Ka and Kb in mol/L and Kw in mol^2/L^2; pH = -log10(c).
 - steps: formulas in order, each with a new name and an expression. The LAST step is the answer.
 - An expression uses only numbers, given names, and names of earlier steps. Every symbol must
   be defined first: never use the unknown itself. Rearrange the formula to isolate it.
@@ -26,12 +29,14 @@ A computer executes it, so never calculate results yourself.
 - Angles with unit degree go straight into sin, cos and tan: write sin(theta).
 - Do not round.
 - Units are tracked automatically. Never add conversion factors such as 1000/3600.
-- Functions: sqrt, sin, cos, tan, asin, acos, atan, exp, ln, log10, abs, factorial, comb(n,k),
+- Functions: sqrt, sin, cos, tan, asin, acos, atan, exp, ln (natural log), log10, abs, factorial, comb(n,k),
   perm(n,k), derivative(f, x, at), integral(f, x, a, b), root(f, x, lo, hi), total(f, k, a, b).
   In the last four, f is an expression in the variable, e.g. integral(3*x**2 + 1, x, 0, 2).
   root finds where f equals zero between lo and hi, e.g. root(x**2 - 5*x + 6, x, 2.5, 10).
   They work with units: the variable takes the unit of the limits, or the only unit that fits,
   e.g. root(h0 + v0*t - g*t**2/2, t, 0, 10) gives a time in s.
+  To find a whole number such as n in (1 + x)^n, use root with comb: if the coefficient of
+  x^3 is 10, n = root(comb(n, 3) - 10, n, 0, 50). Never write an equation like comb(n, 3) = 10.
 FORMAT EXAMPLES (they show how to write a program; never reuse their situations or numbers)
 EXAMPLE A: "A kettle draws 7 A from a 230 V supply for 150 s. How much energy does it use?"
   givens: I = 7 "A", V = 230 "V", t = 150 "s"

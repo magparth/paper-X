@@ -840,6 +840,56 @@ def test_formula_names_and_if_are_handled():
                     [Step(name="x", expression="if(a < b, 'a', 'b')")])
 
 
+def test_units_as_textbooks_write_them():
+    from app.exam.calc import parse_unit
+    assert parse_unit("kmph") == parse_unit("km/h")  # not kilo-miles per hour
+    assert parse_unit("AU") == parse_unit("astronomical_unit")  # not absorbance
+    assert parse_unit("s-1") == parse_unit("1/s")
+    assert parse_unit("Torr") == parse_unit("torr") and parse_unit("Kg") == parse_unit("kg")
+    assert parse_unit("Nm") == parse_unit("N*m") and parse_unit("nm") == parse_unit("nanometer")
+    for per_degree in ("J/g°C", "J/(g °C)", "J/(g·°C)", "J g^-1 °C^-1"):
+        assert Quantity(1, parse_unit(per_degree)).to("J/(g*K)").magnitude == 1
+    for celsius in ("°C", "degC", "Celsius"):
+        with pytest.raises(CalcError, match="298.15 K"):
+            parse_unit(celsius)
+
+
+def test_logarithms_of_concentrations_and_ambiguous_log():
+    from app.exam.calc import run_program
+    ph = run_program([Given(name="c", value=0.01, unit="mol/L")],
+                     [Step(name="pH", expression="-log10(c)")])["pH"]
+    assert abs(ph.magnitude - 2) < 1e-12
+    weak = run_program([Given(name="c", value=0.1, unit="M"), Given(name="Ka", value=1e-5, unit="mol/L")],
+                       [Step(name="h", expression="sqrt(Ka*c)"), Step(name="pH", expression="-log10(h)")])
+    assert abs(weak["pH"].magnitude - 3) < 1e-9
+    with pytest.raises(CalcError, match="Ka and Kb in mol/L"):
+        run_program([Given(name="c", value=0.1, unit="M"), Given(name="Ka", value=1e-5, unit="")],
+                    [Step(name="h", expression="sqrt(Ka*c)"), Step(name="pH", expression="-log10(h)")])
+    with pytest.raises(CalcError, match="log10"):
+        run_program([Given(name="c", value=0.01, unit="")], [Step(name="p", expression="-log(c)")])
+
+
+def test_values_stated_in_other_units_count_as_stated():
+    stem = "A satellite orbits 2000 km above a planet of radius 6400 km at 25 °C."
+    assert not ungrounded(stem, [Given(name="R", value=6.4e6, unit="m"),
+                                 Given(name="h", value=2e6, unit="m"),
+                                 Given(name="T", value=298.15, unit="K")], [])
+    assert ungrounded(stem, [Given(name="M", value=6e24, unit="kg")], [])
+    # The number must match with its unit: "10 kg" does not state g = 10 m/s^2.
+    lift = "A 10 kg object is lifted 5 m with an acceleration of 2 m/s^2."
+    assert ungrounded(lift, [Given(name="m", value=10, unit="kg"),
+                             Given(name="g", value=10, unit="m/s^2")], [])[0].startswith("g =")
+    # 25 °C is 298.15 K, never 25 K; a bare 25 still states 25 K.
+    assert ungrounded("Water at 25 °C is heated.", [Given(name="T", value=25, unit="K")], [])
+    assert not ungrounded("It rises by 25 in K.", [Given(name="dT", value=25, unit="K")], [])
+    assert not ungrounded("Its velocity is 2t + 3 meters per second.",
+                          [Given(name="a", value=2, unit="m/s^2")], [])
+    assert not ungrounded("Burning releases 890 kJ per mole of methane.",
+                          [Given(name="dH", value=890, unit="kJ/mol")], [])
+    assert not ungrounded("Take R = 8.314 J/(mol*K).)",
+                          [Given(name="R", value=8.314, unit="J/(mol*K)")], [])
+
+
 def test_circular_steps_are_reported_clearly():
     from app.exam.calc import run_program
     givens = [Given(name="m", value=2, unit="kg"), Given(name="M", value=3, unit="kg"),
@@ -848,3 +898,26 @@ def test_circular_steps_are_reported_clearly():
              Step(name="v1", expression="2 * vcm - u"), Step(name="v2", expression="2 * vcm - v1")]
     with pytest.raises(CalcError, match="circle"):
         run_program(givens, steps)
+
+
+def test_root_finds_whole_numbers_inside_comb():
+    from app.exam.calc import run_program
+    found = run_program([Given(name="c", value=35)],
+                        [Step(name="n", expression="root(comb(n, 4) - c, n, 0, 50)")])
+    assert found["n"].magnitude == 7
+    with pytest.raises(CalcError, match="no whole n fits"):
+        run_program([Given(name="c", value=12)],
+                    [Step(name="n", expression="root(comb(n, 3) - c, n, 0, 50)")])
+
+
+def test_a_function_of_one_quantity_counts_as_a_calculation():
+    from app.exam.calc import linked_calculations
+    from app.exam.checks import difficulty_defects
+    givens = [Given(name="t_half", value=10, unit="min")]
+    steps = [Step(name="k", expression="ln(2) / t_half"), Step(name="t", expression="ln(8) / k")]
+    assert linked_calculations(givens, steps) == 2
+    square = [Step(name="var", expression="sd ** 2")]
+    assert linked_calculations([Given(name="sd", value=4)], square) == 0
+    draft = AuthorDraft(idea="x", stem="A first-order reaction has a half-life of 10 min.",
+                        givens=givens, steps=steps, answer_unit="min")
+    assert not difficulty_defects(draft, DifficultyLevel.HARD)  # two real steps pass as hard
