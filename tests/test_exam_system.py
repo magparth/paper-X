@@ -482,6 +482,21 @@ def test_a_failed_plan_still_lets_the_author_write(tmp_path):
     assert not (builder.folder / "plan.json").exists()
 
 
+def test_late_attempts_alternate_free_choice_and_planned_ideas(tmp_path):
+    class Copier(Script):
+        def generate_structured(self, prompt, response_model):
+            reply = super().generate_structured(prompt, response_model)
+            if response_model is AuthorDraft:
+                return reply.model_copy(update={"stem": EXAMPLE_STEMS[0]})
+            return reply
+
+    builder = build(tmp_path, Copier(), max_attempts_per_question=8)
+    assert not builder.run()
+    first = builder.attempts[0].slot_id
+    planned = [a.brief.idea is not None for a in builder.attempts if a.slot_id == first]
+    assert planned == [True, True, True, True, False, True, False, True]
+
+
 def test_copies_of_prompt_examples_are_rejected(tmp_path):
     class Copier(Script):
         def generate_structured(self, prompt, response_model):
@@ -807,6 +822,22 @@ def test_python_keywords_can_be_used_as_names():
     assert [g.name for g in fixed.givens] == ["lambda_", "yield_"]
     assert fixed.steps[0].expression == "yield_ / 60 / lambda_"
     assert build_item(fixed, slot("numerical")).answer == "2.00 × 10^6 1/m"
+
+
+def test_formula_names_and_if_are_handled():
+    from app.exam.calc import rename_keywords, run_program
+    d = AuthorDraft(idea="x", stem="7.4 g of Ca(OH)2 (molar mass 74 g/mol) is used. Moles?",
+                    answer_unit="mol",
+                    givens=[Given(name="mass_Ca(OH)2", value=7.4, unit="g"),
+                            Given(name="molar_mass_Ca(OH)2", value=74, unit="g/mol")],
+                    steps=[Step(name="n", expression="mass_Ca(OH)2 / molar_mass_Ca(OH)2")])
+    fixed = rename_keywords(d)
+    assert fixed.givens[0].name == "mass_Ca_OH_2"
+    assert build_item(fixed, slot("numerical")).answer == "0.100 mol"
+    assert rename_keywords(draft()) == draft()  # sqrt(x), m*(a+b) are left alone
+    with pytest.raises(CalcError, match="min"):
+        run_program([Given(name="a", value=1, unit="mol"), Given(name="b", value=2, unit="mol")],
+                    [Step(name="x", expression="if(a < b, 'a', 'b')")])
 
 
 def test_circular_steps_are_reported_clearly():

@@ -36,7 +36,7 @@ from app.exam.models import (
     Verdict,
 )
 
-POLICY_VERSION = "v14-percent-and-rounding"
+POLICY_VERSION = "v15-alternate-ideas"
 
 # ---- is every number the program uses actually stated? ---------------------
 

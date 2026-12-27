@@ -45,7 +45,9 @@ from app.exam.render import write_exam, write_partial, write_results
 from app.exam.variety import brief, ideas_wanted
 from app.llm.client import LocalLLMClient
 
-# Attempts on one question that follow a planned idea; later ones let the author choose.
+# The first attempts on one question follow a planned idea. Later ones alternate: an odd
+# one lets the author choose (a planned idea it cannot write must not block the question),
+# an even one gives the next idea (left alone, a small author repeats one question).
 IDEA_ATTEMPTS = 4
 
 # make_client(model, temperature, seed) -> object with generate_structured()
@@ -278,8 +280,8 @@ class ExamBuilder:
         topic_slot = sum(s.topic == slot.topic for s in self.slots[:index])
         topic_slots = sum(s.topic == slot.topic for s in self.slots)
         ideas = self.plans[slot.topic.name].ideas if slot.topic.name in self.plans else []
-        if number > IDEA_ATTEMPTS:
-            ideas = []  # a planned idea the author cannot write must not block the question
+        if number > IDEA_ATTEMPTS and (number - IDEA_ATTEMPTS) % 2 == 1:
+            ideas = []
         plan = brief(self.config.seed or 0, slot.topic.name, ideas, slot.difficulty,
                      topic_slot, topic_slots, number)
         try:

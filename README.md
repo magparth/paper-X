@@ -68,8 +68,9 @@ move on to further ideas, and each attempt is also given a shape such as "work b
 "two stages". The author sees its own rejected drafts so it does not repeat them. Each exam
 has a random seed, stored in its `config.json`, so a run can be repeated exactly. Any topic
 works, but only within physics, mathematics and chemistry, and only for questions with a
-numerical answer. The first 4 attempts at a question follow planned ideas; later attempts let
-the author choose, so an idea it cannot write does not block the question.
+numerical answer. The first 4 attempts at a question follow planned ideas; later attempts
+alternate between the author's own choice (so an idea it cannot write does not block the
+question) and the next planned idea (left alone, the small author repeats one question).
 
 Standard constants (physics: h, c, m_e, q_e, G; chemistry: N_A, R) may be used by name. When a
 solution uses one without stating it, its value is printed in the question, so the question

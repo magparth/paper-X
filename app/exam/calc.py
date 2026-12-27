@@ -158,7 +158,11 @@ def _parse(expression: str) -> ast.expr:
     try:
         tree = ast.parse(source, mode="eval").body
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
-        raise CalcError(f"cannot parse '{expression}'") from exc
+        hint = ""
+        if re.search(r"\bif\b", source):
+            hint = (". There is no 'if': the answer is a number, and to take the smaller of"
+                    " two amounts (a limiting reagent) write min(a, b), or max(a, b)")
+        raise CalcError(f"cannot parse '{expression}'{hint}") from exc
     if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
         raise CalcError("expression is too large")
     return tree
@@ -480,17 +484,27 @@ def other_sign_answers(givens: list[Given], steps: list[Step]) -> list:
     return others
 
 
+# "molar_mass_Cu(OH)2" names a quantity, but the brackets read as a function call.
+_FORMULA_NAME = re.compile(r"\b([A-Za-z_]\w*_[A-Z][A-Za-z0-9]*)\(([A-Z][A-Za-z0-9]*)\)(\d*)")
+
+
+def _plain_formula_names(text: str) -> str:
+    return _FORMULA_NAME.sub(lambda m: "_".join(p for p in m.groups() if p), text)
+
+
 def rename_keywords(draft):
-    """Rename names that are Python keywords: "lambda" (a wavelength) becomes "lambda_".
+    """Make names usable: "lambda" (a wavelength) becomes "lambda_", and a name with a
+    chemical formula in brackets, "mass_Ca(NO3)2", becomes "mass_Ca_NO3_2".
 
     Expressions are parsed as Python, where such names are syntax errors.
     """
     names = {g.name for g in draft.givens} | {s.name for s in draft.steps}
     bad = sorted(n for n in names if keyword.iskeyword(n))
-    if not bad:
+    if not bad and not any(_FORMULA_NAME.search(n) for n in names):
         return draft
 
     def fix(text: str) -> str:
+        text = _plain_formula_names(text)
         for name in bad:
             text = re.sub(rf"\b{name}\b", f"{name}_", text)
         return text
