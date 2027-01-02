@@ -78,6 +78,14 @@ def plan_slots(config: ExamConfig) -> list[Slot]:
     return slots
 
 
+def with_topics(config: ExamConfig, slots: list[Slot], attempts: list[Attempt]) -> list[Slot]:
+    """Give each slot the topic its latest attempt was written for (see topic fallback)."""
+    by_name = {t.name: t for s in config.sections for t in s.topics}
+    latest = {a.slot_id: a.topic for a in attempts if a.topic in by_name}
+    return [s.model_copy(update={"topic": by_name[latest[s.slot_id]]})
+            if latest.get(s.slot_id, s.topic.name) != s.topic.name else s for s in slots]
+
+
 def _raise_if_offline(exc: Exception) -> None:
     """A dead model server is an outage, not evidence about a question."""
     if isinstance(exc, ConnectionError) or isinstance(exc.__cause__, ConnectionError):
@@ -134,7 +142,7 @@ class ExamBuilder:
         self.make_client = make_client
         self.log = log
         self.should_stop = should_stop
-        self.slots = plan_slots(config)
+        self.slots = with_topics(config, plan_slots(config), self.read_attempts(self.folder))
         self.topics = list({t.name: t for s in config.sections for t in s.topics}.values())
         self.attempts: list[Attempt] = []
         self.plans: dict[str, TopicPlan] = {}
@@ -153,7 +161,7 @@ class ExamBuilder:
             saved.write_text(self.config.model_dump_json(indent=2), encoding="utf-8")
         else:
             # The retry budget may change between runs; the exam itself may not.
-            ignore = {"max_attempts_per_question", "seed"}
+            ignore = {"max_attempts_per_question", "seed", "refill_rounds", "topic_fallback"}
             earlier = ExamConfig.model_validate_json(saved.read_text(encoding="utf-8"))
             if earlier.model_dump(exclude=ignore) != self.config.model_dump(exclude=ignore):
                 raise ValueError(f"'{self.config.exam_id}' already exists with a different "
@@ -162,6 +170,7 @@ class ExamBuilder:
                 raise ValueError(f"'{self.config.exam_id}' was started with seed {earlier.seed}.")
             self.config = self.config.model_copy(update={"seed": earlier.seed or 0})
         self.attempts = self.read_attempts(self.folder)
+        self.slots = with_topics(self.config, plan_slots(self.config), self.attempts)
         if any(a.policy_version != POLICY_VERSION for a in self.attempts):
             raise ValueError(f"'{self.config.exam_id}' was started with older checking rules. "
                              "Its files are kept; build a new exam instead.")
@@ -228,9 +237,23 @@ class ExamBuilder:
         """Fill every slot, then issue the paper. Returns False if any slot is empty."""
         self._open()
         self.old_stems = self._earlier_exam_stems()
-        for slot in self.slots:
-            if slot.slot_id not in self.accepted() and not self.should_stop():
+        # Round 0 is the first pass. Later rounds revisit the slots left empty, once the
+        # rest of the paper exists, before the paper is called incomplete.
+        for round_number in range(1 + self.config.refill_rounds):
+            for slot in self._empty():
+                if self.should_stop():
+                    break
+                if round_number:
+                    self.log(f"{slot.slot_id} [{slot.topic.name}] refill round {round_number}")
                 self._fill(slot)
+        if self.config.topic_fallback:
+            for slot in self._empty():
+                for topic in self._fallback_topics(slot):
+                    if self.should_stop() or slot.slot_id in self.accepted():
+                        break
+                    self.log(f"{slot.slot_id} topic fallback: {slot.topic.name} -> {topic.name}")
+                    slot = self._swap(slot, topic)
+                    self._fill(slot)
 
         accepted = self.accepted()
         empty = [s.slot_id for s in self.slots if s.slot_id not in accepted]
@@ -240,6 +263,23 @@ class ExamBuilder:
                        [(slot, accepted[slot.slot_id].item) for slot in self.slots])
         self._write_report(empty)
         return not empty
+
+    def _empty(self) -> list[Slot]:
+        accepted = self.accepted()
+        return [s for s in self.slots if s.slot_id not in accepted]
+
+    def _fallback_topics(self, slot: Slot) -> list[Topic]:
+        """The other topics of the slot's section, the least used first."""
+        section = next(s for s in self.config.sections if s.name == slot.section)
+        used = Counter(s.topic.name for s in self.slots)
+        others = [t for t in section.topics if t.name != slot.topic.name]
+        return sorted(others, key=lambda t: used[t.name])
+
+    def _swap(self, slot: Slot, topic: Topic) -> Slot:
+        """Write the slot on another topic; its attempts record the topic, so a resume keeps it."""
+        swapped = slot.model_copy(update={"topic": topic})
+        self.slots[self.slots.index(slot)] = swapped
+        return swapped
 
     def _fill(self, slot: Slot) -> None:
         self._plan(slot.topic)
@@ -313,7 +353,7 @@ class ExamBuilder:
         return Attempt(
             slot_id=slot.slot_id, number=number, policy_version=POLICY_VERSION,
             recorded_at=datetime.now(timezone.utc).isoformat(), models=self.config.models,
-            seed=seed, brief=plan, copied=copied, draft=draft, item=item, solvers=solvers,
+            seed=seed, topic=slot.topic.name, brief=plan, copied=copied, draft=draft, item=item, solvers=solvers,
             topic_found=found, critic=critic,
             verdict=verdict, seconds=time.perf_counter() - started,
         )
@@ -333,12 +373,16 @@ class ExamBuilder:
 
     def _write_report(self, empty: list[str]) -> None:
         decisions = Counter(a.verdict.decision.value for a in self.attempts)
+        planned = {s.slot_id: s.topic.name for s in plan_slots(self.config)}
+        swaps = {s.slot_id: {"planned": planned[s.slot_id], "written": s.topic.name}
+                 for s in self.slots if s.topic.name != planned[s.slot_id]}
         report = {
             "exam_id": self.config.exam_id,
             "status": "incomplete" if empty else "issued",
             "questions_required": len(self.slots),
             "questions_accepted": len(self.slots) - len(empty),
             "unfilled_slots": empty,
+            "topic_swaps": swaps,
             "attempts": len(self.attempts),
             "decisions": dict(decisions),
             "generation_seconds": round(sum(a.seconds for a in self.attempts)),

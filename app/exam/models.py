@@ -94,6 +94,10 @@ class ExamConfig(BaseModel):
     instructions: list[str] = Field(default_factory=list)
     models: AgentModels = Field(default_factory=AgentModels)
     max_attempts_per_question: int = Field(default=8, gt=0)
+    # Slots still empty after the first pass get this many more attempt budgets each.
+    refill_rounds: int = Field(default=2, ge=0)
+    # A slot still empty after that may be written on another topic of its section.
+    topic_fallback: bool = True
     # Chosen when the exam is created and stored with it, so a run can be repeated exactly.
     seed: int | None = Field(default=None, ge=0)
     sections: list[Section] = Field(min_length=1)
@@ -210,6 +214,7 @@ class Attempt(BaseModel):
     policy_version: str
     models: AgentModels
     seed: int
+    topic: str | None = None  # the topic it was written for; older records leave it out
     brief: Brief | None = None
     copied: str | None = None  # the earlier question a rejected duplicate repeats
     draft: AuthorDraft | None = None

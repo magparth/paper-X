@@ -326,6 +326,7 @@ class Script:
 def config(**extra):
     fields = dict(
         exam_id="t1", title="Test", duration_minutes=10, max_attempts_per_question=2,
+        refill_rounds=0,
         sections=[dict(name="A", subject="physics", question_type="single_mcq", count=2, difficulty="easy",
                        marks=4, topics=[dict(name="Kinematics", scope="motion")])])
     return ExamConfig(**{**fields, **extra})
@@ -921,3 +922,75 @@ def test_a_function_of_one_quantity_counts_as_a_calculation():
     draft = AuthorDraft(idea="x", stem="A first-order reaction has a half-life of 10 min.",
                         givens=givens, steps=steps, answer_unit="min")
     assert not difficulty_defects(draft, DifficultyLevel.HARD)  # two real steps pass as hard
+
+
+# ---- refilling empty slots -------------------------------------------------------
+
+class Varied(Script):
+    """A different question each time; the solvers disagree with the first few."""
+
+    STEMS = QUESTIONS + [
+        "A train pulls out of a station and gains speed uniformly at 3 m/s^2; "
+        "what length of track does it cover in 8 s?",
+    ]
+
+    def __init__(self, failures=0, finds=None, **extra):
+        super().__init__(**extra)
+        self.failures, self.finds = failures, finds
+
+    def generate_structured(self, prompt, response_model):
+        reply = super().generate_structured(prompt, response_model)
+        if response_model is AuthorDraft:
+            return reply.model_copy(update={"stem": self.stems[self.written - 1]})
+        if response_model is TopicReport and self.finds:
+            listed = [line.split(".")[0] for line in prompt.splitlines()
+                      if line.split(". ")[-1].startswith(self.finds + ":")]
+            return TopicReport(reasoning="r", choice=int(listed[0]))
+        if response_model is SolverDraft and self.written <= self.failures:
+            return solver("a*t**2")
+        return reply
+
+
+def test_empty_slots_are_revisited_after_the_rest_of_the_paper(tmp_path):
+    script = Varied(failures=2)
+    script.stems = [QUESTIONS[0], QUESTIONS[1], QUESTIONS[0], Varied.STEMS[2]]
+    builder = build(tmp_path, script, refill_rounds=1)
+    assert builder.run()
+    assert [a.slot_id for a in builder.attempts] == ["S1-Q001", "S1-Q001", "S1-Q002", "S1-Q001"]
+
+
+def test_without_refill_rounds_the_paper_stays_incomplete(tmp_path):
+    script = Varied(failures=2)
+    script.stems = [QUESTIONS[0], QUESTIONS[1], QUESTIONS[0], Varied.STEMS[2]]
+    builder = build(tmp_path, script, refill_rounds=0, topic_fallback=False)
+    assert not builder.run()
+
+
+def two_topics(count=1):
+    return [dict(name="A", subject="physics", question_type="single_mcq", count=count,
+                 difficulty="easy", marks=4,
+                 topics=[dict(name="Kinematics", scope="motion"),
+                         dict(name="Projectiles", scope="motion in two dimensions")])]
+
+
+def test_a_slot_that_stays_empty_is_written_on_another_topic_of_its_section(tmp_path):
+    # The topic check always finds Projectiles, so no Kinematics question can pass.
+    script = Varied(finds="Projectiles")
+    script.stems = Varied.STEMS
+    builder = build(tmp_path, script, refill_rounds=0, sections=two_topics())
+    assert builder.run()
+    assert [a.topic for a in builder.attempts] == ["Kinematics", "Kinematics", "Projectiles"]
+    report = json.loads((builder.folder / "report.json").read_text())
+    assert report["topic_swaps"] == {"S1-Q001": {"planned": "Kinematics", "written": "Projectiles"}}
+    # A rerun restores the swap from the record, so the final audit still passes.
+    again = Varied(finds="Projectiles")
+    assert build(tmp_path, again, refill_rounds=0, sections=two_topics()).run()
+    assert again.prompts == []
+
+
+def test_topic_fallback_can_be_turned_off(tmp_path):
+    script = Varied(finds="Projectiles")
+    script.stems = Varied.STEMS
+    builder = build(tmp_path, script, refill_rounds=0, topic_fallback=False, sections=two_topics())
+    assert not builder.run()
+    assert {a.topic for a in builder.attempts} == {"Kinematics"}
