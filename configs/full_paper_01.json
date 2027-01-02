@@ -1,0 +1,129 @@
+{
+  "exam_id": "full-paper-01",
+  "title": "Full paper 01",
+  "duration_minutes": 30,
+  "instructions": [
+    "All questions are compulsory.",
+    "Use only the constants stated in each question."
+  ],
+  "models": {
+    "author": "qwen3:4b",
+    "solver_a": "qwen3:8b",
+    "solver_b": "qwen3:4b",
+    "critic": "qwen3:8b",
+    "planner": "qwen3:8b"
+  },
+  "max_attempts_per_question": 16,
+  "sections": [
+    {
+      "name": "Physics",
+      "subject": "physics",
+      "question_type": "single_mcq",
+      "level": "JEE Main",
+      "count": 4,
+      "marks": 4.0,
+      "negative_marks": 1.0,
+      "difficulty": "medium",
+      "difficulty_mix": {
+        "easy": 1,
+        "medium": 2,
+        "hard": 1
+      },
+      "topics": [
+        {
+          "name": "Newton's laws of motion",
+          "scope": "Net force, friction, inclined planes, connected bodies, pulleys"
+        },
+        {
+          "name": "Gravitation",
+          "scope": "Newton's law of gravitation, acceleration due to gravity, orbital speed, escape speed, gravitational potential energy"
+        },
+        {
+          "name": "Work, energy and power",
+          "scope": "Work done by forces, kinetic and potential energy, work-energy theorem, conservation of energy, power"
+        },
+        {
+          "name": "Kinematics",
+          "scope": "Straight-line motion with constant acceleration, free fall, projectile motion, relative velocity"
+        }
+      ],
+      "constants": [
+        {
+          "name": "g",
+          "value": 10.0,
+          "unit": "m/s^2"
+        }
+      ]
+    },
+    {
+      "name": "Chemistry",
+      "subject": "chemistry",
+      "question_type": "single_mcq",
+      "level": "JEE Main",
+      "count": 3,
+      "marks": 4.0,
+      "negative_marks": 1.0,
+      "difficulty": "medium",
+      "difficulty_mix": {
+        "easy": 1,
+        "medium": 1,
+        "hard": 1
+      },
+      "topics": [
+        {
+          "name": "Chemical kinetics",
+          "scope": "Rate laws, order of reaction, first-order integrated rate law, half-life, rate constant"
+        },
+        {
+          "name": "Gaseous state",
+          "scope": "Ideal gas equation, Boyle's and Charles's laws, Dalton's law of partial pressures, mole fraction"
+        },
+        {
+          "name": "Thermochemistry",
+          "scope": "Enthalpy change, heat capacity, q = mc delta T, Hess's law, enthalpy of reaction from enthalpies of formation"
+        },
+        {
+          "name": "Ionic equilibrium",
+          "scope": "pH and pOH, strong acids and bases, weak acid dissociation with Ka, degree of dissociation, buffer pH"
+        }
+      ],
+      "constants": []
+    },
+    {
+      "name": "Mathematics",
+      "subject": "mathematics",
+      "question_type": "numerical",
+      "level": "JEE Main",
+      "count": 3,
+      "marks": 4.0,
+      "negative_marks": 0.0,
+      "difficulty": "medium",
+      "difficulty_mix": {
+        "easy": 1,
+        "medium": 1,
+        "hard": 1
+      },
+      "topics": [
+        {
+          "name": "Statistics",
+          "scope": "Mean, median, mode, variance and standard deviation of data and frequency distributions"
+        },
+        {
+          "name": "Binomial theorem",
+          "scope": "General term, coefficient of a given power, middle term, sum of binomial coefficients"
+        },
+        {
+          "name": "Straight lines",
+          "scope": "Slope, distance between points, section formula, area of a triangle, intercepts, distance of a point from a line"
+        },
+        {
+          "name": "Probability",
+          "scope": "Classical probability, combinations, independent and conditional events, Bayes' theorem"
+        }
+      ],
+      "constants": []
+    }
+  ],
+  "refill_rounds": 2,
+  "topic_fallback": true
+}
